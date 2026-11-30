@@ -550,7 +550,7 @@ function createToolRuntime(ctx) {
     name: 'imcron_list',
     description: 'List the scheduled jobs of this chat with their mode (reminder, command or model), next run and last result. '
       + 'Use it whenever the user asks what is scheduled, when something will run, or why a message did not arrive. '
-      + 'It cannot see jobs created in other chats.',
+      + 'It cannot see jobs created in other chats. A finished one-shot is reported as ended rather than paused.',
     parameters: { type: 'object', properties: {}, additionalProperties: false },
     output: {
       schema: {
@@ -714,6 +714,7 @@ function createToolRuntime(ctx) {
   tools.imcron_remove = {
     name: 'imcron_remove',
     description: 'Delete one scheduled job of this chat. The dsh-im delivery target is left in place because other jobs may use it. '
+      + 'It does not cancel a run or script that already started. '
       + 'Use imcron_pause instead when the user may want the job back later.',
     parameters: {
       type: 'object',
@@ -894,7 +895,8 @@ export const ROUTING_HINT = 'Scheduled work that should arrive in a chat: use im
   + 'When an IM chat asks for something to happen later ("in 1 minute", "at 9 o\'clock", "every minute"), schedule '
   + 'it with imcron_ask, imcron_remind or imcron_run — never wait inline with `sleep`, which blocks this turn for '
   + 'its whole duration and runs under the chat session\'s restricted sandbox instead of the task session\'s '
-  + 'configured one.'
+  + 'configured one. '
+  + 'Missed slots are never replayed, and a run interrupted by a crash is recorded as interrupted, not restarted.'
 
 /**
  * Sessions known to be IM chats. `describeConversationSync` only reads dsh-im's

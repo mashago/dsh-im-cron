@@ -542,6 +542,9 @@ test('tools: the routing hint only applies to IM chat sessions', async () => {
   // A bare weekday is a single occurrence; cron only for an explicit recurrence.
   assert.match(hint, /bare weekday/u)
   assert.match(hint, /only when the user states that it repeats/u)
+  // Missed work is not promised to the user: slots are skipped, crashes are recorded.
+  assert.match(hint, /never replayed/u)
+  assert.match(hint, /interrupted by a crash/u)
   // No agent, or a session dsh-im does not know, contributes nothing.
   assert.equal(sections[0].text({}), '')
   assert.equal(sections[0].text({ agent: { session: { id: '' } } }), '')
@@ -692,6 +695,18 @@ test('tools: update says omitted arguments are preserved', async () => {
   const description = definitions.get('imcron_update').description
   assert.match(description, /omitted one keeps its current value/u)
   assert.match(description, /re-anchors/u)
+})
+
+test('tools: descriptions state the run boundaries the model must not promise', async () => {
+  const { definitions } = await harness()
+  assert.match(
+    definitions.get('imcron_remove').description,
+    /does not cancel a run or script that already started/u,
+  )
+  assert.match(
+    definitions.get('imcron_list').description,
+    /finished one-shot is reported as ended rather than paused/u,
+  )
 })
 
 test('tools: the run schema names the real script directory before the first call', async () => {
