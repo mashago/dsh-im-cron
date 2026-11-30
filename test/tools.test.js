@@ -508,6 +508,9 @@ test('tools: the routing hint only applies to IM chat sessions', async () => {
   assert.match(hint, /schedule_\*/u)
   assert.match(hint, /deliverModelAnswers/u)
   assert.match(hint, /sleep/u)
+  // A bare weekday is a single occurrence; cron only for an explicit recurrence.
+  assert.match(hint, /bare weekday/u)
+  assert.match(hint, /only when the user states that it repeats/u)
   // No agent, or a session dsh-im does not know, contributes nothing.
   assert.equal(sections[0].text({}), '')
   assert.equal(sections[0].text({ agent: { session: { id: '' } } }), '')
@@ -627,49 +630,18 @@ test('tools: schedule descriptions tell the three inputs apart', async () => {
   const { definitions } = await harness()
   const params = definitions.get('imcron_remind').parameters.properties
 
-  // `at` is an instant and says so; it no longer reads like the every-time field.
+  // `at` is the canonical one-off form; a bare weekday is not a recurrence.
   const atText = params.at.oneOf[0].description
   assert.match(atText, /RFC3339/u)
   assert.match(atText, /strictly in the future/u)
-  assert.match(atText, /Use `cron` for anything recurring/u)
+  assert.match(atText, /ONE-OFF/u)
+  assert.match(atText, /bare weekday/u)
 
-  // cron forbids the UTC conversion models like to apply, and warns about */N.
+  // cron is only for an explicit recurrence; it warns about the UTC conversion and */N.
+  assert.match(params.cron.description, /ONLY when the user states the recurrence explicitly/u)
+  assert.match(params.cron.description, /bare weekday/u)
+  assert.match(params.cron.description, /每周六/u)
   assert.match(params.cron.description, /never convert it to UTC/u)
-  assert.match(params.cron.description, /weekdays/u)
-  assert.match(params.cron.description, /not every 15 days/u)
-  assert.match(params.cron.description, /"0 9 \* \* 1-5"/u)
-
-  // The every-time field is a wall clock, not an instant, and states the anchor rule.
-  const everyAt = params.every.properties.at.description
-  assert.match(everyAt, /HH:mm/u)
-  assert.match(everyAt, /not an instant/u)
-  assert.match(everyAt, /NEXT occurrence/u)
-  assert.match(everyAt, /minute\/hour/u)
-
-  assert.match(params.every.description, /[Ii]nterval cadence/u)
-  assert.match(params.timezone.description, /Asia\/Shanghai/u)
-})
-
-test('tools: update says omitted arguments are preserved', async () => {
-  const { definitions } = await harness()
-  const description = definitions.get('imcron_update').description
-  assert.match(description, /omitted one keeps its current value/u)
-  assert.match(description, /re-anchors/u)
-})
-
-test('tools: schedule descriptions tell the three inputs apart', async () => {
-  const { definitions } = await harness()
-  const params = definitions.get('imcron_remind').parameters.properties
-
-  // `at` is an instant and says so; it no longer reads like the every-time field.
-  const atText = params.at.oneOf[0].description
-  assert.match(atText, /RFC3339/u)
-  assert.match(atText, /strictly in the future/u)
-  assert.match(atText, /Use `cron` for anything recurring/u)
-
-  // cron forbids the UTC conversion models like to apply, and warns about */N.
-  assert.match(params.cron.description, /never convert it to UTC/u)
-  assert.match(params.cron.description, /weekdays/u)
   assert.match(params.cron.description, /not every 15 days/u)
   assert.match(params.cron.description, /"0 9 \* \* 1-5"/u)
 

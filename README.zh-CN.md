@@ -212,8 +212,8 @@ dsh --profile web --dump-config | grep im-cron
 
 | 用户说的 | 用 |
 |---|---|
-| 某个时刻 / 某一天 | `at` |
-| 工作日、一天多个时刻、每月某天、某个月 | **`cron`**（`every` 表达不了） |
+| 某个时刻、裸的星期几（"这周六"）、"明天"、"今晚" | `at`（只执行一次） |
+| 明确说重复：每周、每天、每个工作日、每月某天、一天多个时刻 | **`cron`**（`every` 表达不了） |
 | 每 N 分钟 / 小时 / 天 / 周 | `every` |
 
 规则：
@@ -587,7 +587,7 @@ JSON Lines，每行 `<ISO 时间> [<模块实例id>] <事件名> {<JSON>}`。同
 
 ```bash
 npm install
-npm test          # node --test，263 个用例
+npm test          # node --test，261 个用例
 ```
 
 测试覆盖：时间表达式与 DST、调度器的原子占位 / 崩溃恢复 / `maxRuns` / `activeHours`、三种载荷与投递三态、回合归属与超时、脚本路径校验、工具参数与文案。

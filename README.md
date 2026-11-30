@@ -213,8 +213,8 @@ Three kinds, **mutually exclusive**:
 
 | The user says | Use |
 |---|---|
-| a specific instant / a specific day | `at` |
-| weekdays, several times a day, a day of the month, a month | **`cron`** (`every` cannot express these) |
+| a specific instant, a bare weekday ("this Saturday"), "tomorrow", "tonight" | `at` (one occurrence) |
+| an explicit recurrence: every week / every day / weekdays / the Nth of each month / several times a day | **`cron`** (`every` cannot express these) |
 | every N minutes / hours / days / weeks | `every` |
 
 Rules:
@@ -590,7 +590,7 @@ JSON Lines: `<ISO time> [<module instance id>] <event> {<JSON>}`. **Two differen
 
 ```bash
 npm install
-npm test          # node --test, 263 cases
+npm test          # node --test, 261 cases
 ```
 
 Coverage: time expressions and DST, the scheduler's atomic claim / crash recovery / `maxRuns` / `activeHours`, the three payloads and delivery states, turn ownership and timeouts, script path validation, tool arguments and copy.

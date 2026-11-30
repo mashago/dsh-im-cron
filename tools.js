@@ -40,7 +40,9 @@ class ToolError extends Error {
 const AT_SCHEMA = {
   oneOf: [
     { type: 'string', description: 'Once at this instant (RFC3339 with an offset), e.g. 2026-11-21T09:00:00+08:00. '
-      + 'Must be strictly in the future. Use `cron` for anything recurring and `every` for an interval.' },
+      + 'Must be strictly in the future. This is the canonical ONE-OFF form: a bare weekday ("周六", "下周三", '
+      + '"this Saturday"), "tomorrow", "tonight" or "in 2 hours" means ONE occurrence — resolve it to the nearest '
+      + 'future date and use `at`. Use `cron` or `every` only when the user says it repeats.' },
     {
       type: 'object',
       properties: {
@@ -58,10 +60,13 @@ const CRON_SCHEMA = {
   type: 'string',
   description: 'Recurring wall-clock pattern, five fields: minute hour day-of-month month day-of-week (0-7, 0/7 = Sunday). '
     + 'Write the local wall time directly — never convert it to UTC; the expression is read in `timezone`. '
+    + 'Use it ONLY when the user states the recurrence explicitly: 每周 / 每个周X / 每天 / 每个工作日 / 每月N号 / '
+    + '一天多次 ("every Saturday", "weekdays at 9", "the 1st of each month"). A bare weekday or a one-off date '
+    + 'without a recurrence word is ONE occurrence — use `at`: "周六早上8点" → at (this Saturday); '
+    + '"每周六早上8点" → "0 8 * * 6". '
     + 'Examples: "0 9 * * 1-5" (weekdays 09:00), "0 9,18 * * *" (09:00 and 18:00), "0 9 1 * *" (1st of each month), '
     + '"0 9 L * *" (last day of each month). '
     + 'No seconds, no macros, no "value/step". '
-    + 'Use it whenever the user names weekdays, several times a day, a day of the month, or a month. '
     + 'Do not use it for "every N days": "*/15" means the 1st, 16th and 31st, not every 15 days.',
 }
 
@@ -874,8 +879,9 @@ export const ROUTING_HINT = 'Scheduled work that should arrive in a chat: use im
   + 'runs agent work in a dedicated task session, while schedule_* runs inside the chat session and its answer is '
   + 'delivered only when the deployment enables deliverModelAnswers. '
   + 'Use schedule_* only for multi-turn work that needs this conversation\'s context. '
-  + 'Pick exactly one schedule input: `at` for a single instant, `cron` whenever the user names weekdays, several times '
-  + 'a day, a day of the month or a month, and `every` for a plain interval such as every 90 minutes or every 15 days. '
+  + 'Pick exactly one schedule input: `at` for a single occurrence (a bare weekday such as 周六, or 明天/今晚, is a '
+  + 'single occurrence), `every` for a plain interval such as every 90 minutes or every 15 days, and `cron` only when '
+  + 'the user states that it repeats (每周 / 每天 / 每个工作日 / 每月N号). '
   + 'When an IM chat asks for something to happen later ("in 1 minute", "at 9 o\'clock", "every minute"), schedule '
   + 'it with imcron_ask, imcron_remind or imcron_run — never wait inline with `sleep`, which blocks this turn for '
   + 'its whole duration and runs under the chat session\'s restricted sandbox instead of the task session\'s '
