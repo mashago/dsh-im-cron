@@ -368,12 +368,23 @@ export function nextRuns(schedule, after, count) {
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
+/**
+ * Render one instant on the wall clock of `timezone`, as tool confirmations show it.
+ * @param {number} ms - epoch milliseconds.
+ * @param {string} timezone - IANA zone.
+ * @returns {string} `2026-12-06 07:00（Asia/Shanghai）`
+ */
+export function formatLocalInstant(ms, timezone) {
+  const p = localParts(ms, timezone)
+  return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')} `
+    + `${String(p.H).padStart(2, '0')}:${String(p.M).padStart(2, '0')}（${timezone}）`
+}
+
 /** Human-readable Chinese description of a normalized schedule. */
 export function describeSchedule(schedule, { timezone } = {}) {
   if (schedule.kind === 'at') {
     const zone = schedule.timezone ?? timezone ?? 'UTC'
-    const p = localParts(Date.parse(schedule.at), zone)
-    return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')} ${String(p.H).padStart(2, '0')}:${String(p.M).padStart(2, '0')}（${zone}）· 一次性`
+    return `${formatLocalInstant(Date.parse(schedule.at), zone)}· 一次性`
   }
   if (schedule.kind === 'cron') {
     return `cron ${schedule.expression}（${schedule.timezone}）`

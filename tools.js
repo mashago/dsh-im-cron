@@ -17,7 +17,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { hostTimezone } from './config.js'
-import { describeSchedule, nextDue, nextRuns, parseSchedule } from './core/schedule.js'
+import { describeSchedule, formatLocalInstant, nextDue, nextRuns, parseSchedule } from './core/schedule.js'
 import { withoutExecutionState } from './core/scheduler.js'
 import { ScriptError, resolveScriptPath } from './core/scripts.js'
 
@@ -116,6 +116,7 @@ const CREATED_SCHEMA = {
   name: { type: 'string' },
   schedule: { type: 'string' },
   nextRunAt: { type: 'string' },
+  nextRunLocal: { type: 'string' },
   next3: { type: 'array', items: { type: 'string' } },
 }
 
@@ -127,6 +128,7 @@ const JOB_SCHEMA = {
     payload: { type: 'string' },
     schedule: { type: 'string' },
     nextRunAt: { type: 'string' },
+    nextRunLocal: { type: 'string' },
     deliver: { type: 'string' },
     enabled: { type: 'boolean' },
     ended: { type: 'boolean' },
@@ -331,12 +333,14 @@ function createToolRuntime(ctx) {
     }
     await im.scheduler.upsertJob(job)
     const next3 = nextThree(schedule, now)
+    const zone = schedule.timezone ?? im.config.timezone ?? hostTimezone(now)
     return {
       ok: true,
       id: job.id,
       name: job.name,
       schedule: describeSchedule(schedule),
       nextRunAt: next3[0] ?? '',
+      nextRunLocal: next3[0] === undefined ? '' : formatLocalInstant(Date.parse(next3[0]), zone),
       next3,
     }
   }
@@ -399,7 +403,7 @@ function createToolRuntime(ctx) {
     },
     output: {
       schema: outputSchema(CREATED_SCHEMA),
-      render: (_args, value) => textResult(`已创建提醒 ${value.id}：${value.schedule}，下次 ${value.nextRunAt}`),
+      render: (_args, value) => textResult(`已创建提醒 ${value.id}：${value.schedule}，下次 ${value.nextRunLocal || value.nextRunAt}`),
     },
     async execute(args, exec) {
       const im = runtime()
@@ -459,7 +463,7 @@ function createToolRuntime(ctx) {
     },
     output: {
       schema: outputSchema(CREATED_SCHEMA),
-      render: (_args, value) => textResult(`已创建脚本任务 ${value.id}：${value.schedule}，下次 ${value.nextRunAt}`),
+      render: (_args, value) => textResult(`已创建脚本任务 ${value.id}：${value.schedule}，下次 ${value.nextRunLocal || value.nextRunAt}`),
     },
     async execute(args, exec) {
       const im = runtime()
@@ -515,7 +519,7 @@ function createToolRuntime(ctx) {
     },
     output: {
       schema: outputSchema(CREATED_SCHEMA),
-      render: (_args, value) => textResult(`已创建模型任务 ${value.id}：${value.schedule}，下次 ${value.nextRunAt}`),
+      render: (_args, value) => textResult(`已创建模型任务 ${value.id}：${value.schedule}，下次 ${value.nextRunLocal || value.nextRunAt}`),
     },
     async execute(args, exec) {
       const im = runtime()
@@ -557,7 +561,7 @@ function createToolRuntime(ctx) {
       },
       render: (_args, value) => textResult(value.jobs.length === 0
         ? '（这个聊天还没有定时任务）'
-        : value.jobs.map((job) => `${job.id} ${job.name} · ${job.schedule} · ${payloadLabel(job)}${job.maxRuns === undefined ? '' : ` · 已跑 ${job.runsDone}/${job.maxRuns}`} · 下次 ${job.nextRunAt || '-'} · ${jobStatus(job)}${job.state === undefined ? '' : ` · ${jobStateLabel(job.state)}`}`).join('\n')),
+        : value.jobs.map((job) => `${job.id} ${job.name} · ${job.schedule} · ${payloadLabel(job)}${job.maxRuns === undefined ? '' : ` · 已跑 ${job.runsDone}/${job.maxRuns}`} · 下次 ${job.nextRunLocal || '-'} · ${jobStatus(job)}${job.state === undefined ? '' : ` · ${jobStateLabel(job.state)}`}`).join('\n')),
     },
     async execute(_args, exec) {
       const im = runtime()
@@ -580,12 +584,14 @@ function createToolRuntime(ctx) {
             next = ''
           }
         }
+        const zone = job.schedule.timezone ?? im.config.timezone ?? hostTimezone(now)
         return {
           id: job.id,
           name: job.name ?? '',
           payload: job.payload?.kind ?? 'unknown',
           schedule: describeSchedule(job.schedule, { timezone: im.config.timezone ?? hostTimezone(now) }),
           nextRunAt: next,
+          nextRunLocal: next === '' ? '' : formatLocalInstant(Date.parse(next), zone),
           deliver: job.deliver ?? 'always',
           enabled: job.enabled !== false && job.endedAt === undefined,
           // Ended and paused are different states: a paused job can resume, a
@@ -634,7 +640,7 @@ function createToolRuntime(ctx) {
     },
     output: {
       schema: outputSchema(CREATED_SCHEMA),
-      render: (_args, value) => textResult(`已更新 ${value.id}：${value.schedule}，下次 ${value.nextRunAt}`),
+      render: (_args, value) => textResult(`已更新 ${value.id}：${value.schedule}，下次 ${value.nextRunLocal || value.nextRunAt}`),
     },
     async execute(args, exec) {
       const im = runtime()
@@ -690,13 +696,16 @@ function createToolRuntime(ctx) {
 
       const revives = hasSchedule || args.maxRuns !== undefined
       await im.scheduler.upsertJob(next, { clearEndedAt: revives })
-      const next3 = nextThree(next.schedule, new Date())
+      const now = new Date()
+      const next3 = nextThree(next.schedule, now)
+      const zone = next.schedule.timezone ?? im.config.timezone ?? hostTimezone(now)
       return {
         ok: true,
         id: next.id,
         name: next.name,
         schedule: describeSchedule(next.schedule),
         nextRunAt: next3[0] ?? '',
+        nextRunLocal: next3[0] === undefined ? '' : formatLocalInstant(Date.parse(next3[0]), zone),
         next3,
       }
     },

@@ -166,7 +166,7 @@ dsh --profile web --dump-config | grep im-cron
 
 行为约定：
 
-- 创建返回 `{ id, nextRunAt, next3 }`；`next3` 让用户当场核对时间。
+- 创建返回 `{ id, nextRunAt, nextRunLocal, next3 }`；`nextRunAt`/`next3` 是 UTC 瞬间，`nextRunLocal` 是同一个首次运行时刻在排期时区里的墙上时间（确认文案用的就是它），`next3` 让用户当场核对时间。
 - `imcron_update` 只改排期 / 文案 / `notify` / `maxRuns`；**载荷类型和目标不可改**，要换就删了重建。
 - 改排期会**重新锚定**（旧槽不再触发），并清除 `needs-rebind` 或 `invalid`，让任务重新可跑。只改文案不会清状态；修好目标（或载荷）后用 `imcron_resume`。
 - `imcron_resume` 也会清 `needs-rebind` 和 `invalid`。清 `invalid` 不等于修好载荷：下一次运行还会失败并记下原因，这是聊天里建的任务唯一能看见的信号（它的载荷没法通过工具修改）。
@@ -587,7 +587,7 @@ JSON Lines，每行 `<ISO 时间> [<模块实例id>] <事件名> {<JSON>}`。同
 
 ```bash
 npm install
-npm test          # node --test，261 个用例
+npm test          # node --test，262 个用例
 ```
 
 测试覆盖：时间表达式与 DST、调度器的原子占位 / 崩溃恢复 / `maxRuns` / `activeHours`、三种载荷与投递三态、回合归属与超时、脚本路径校验、工具参数与文案。

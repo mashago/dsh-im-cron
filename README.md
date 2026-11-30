@@ -167,7 +167,7 @@ Nine tools, all registered on the global row `im-cron-tools` and visible to any 
 
 Behavior notes:
 
-- Creation returns `{ id, nextRunAt, next3 }`; `next3` lets the user confirm the time on the spot.
+- Creation returns `{ id, nextRunAt, nextRunLocal, next3 }`; `nextRunAt`/`next3` are UTC instants, `nextRunLocal` is the same first run on the schedule's wall clock (what the confirmation shows), and `next3` lets the user confirm the time on the spot.
 - `imcron_update` changes schedule / text / `notify` / `maxRuns` only; **payload type and target cannot be changed** — delete and recreate.
 - Changing the schedule **re-anchors** it (old slots never fire) and clears a `needs-rebind` delivery state or an `invalid` payload state, so the job runs again. A text-only update leaves both alone; fix the target (or the payload) and use `imcron_resume`.
 - `imcron_resume` also clears `needs-rebind` and `invalid`. Clearing `invalid` does not repair the payload: the next run fails again and records the reason, which is the only visible signal for a chat-created job whose payload cannot be edited.
@@ -590,7 +590,7 @@ JSON Lines: `<ISO time> [<module instance id>] <event> {<JSON>}`. **Two differen
 
 ```bash
 npm install
-npm test          # node --test, 261 cases
+npm test          # node --test, 262 cases
 ```
 
 Coverage: time expressions and DST, the scheduler's atomic claim / crash recovery / `maxRuns` / `activeHours`, the three payloads and delivery states, turn ownership and timeouts, script path validation, tool arguments and copy.

@@ -155,6 +155,37 @@ test('tools: remind creates a notify job bound to the private chat address', asy
   })
 })
 
+test('tools: confirmations render the next run on the schedule wall clock', async () => {
+  const { call, definitions } = await harness()
+
+  const created = await call('imcron_remind', { text: '开会', cron: '0 8 * * *', timezone: 'Asia/Shanghai' })
+  // The UTC instant stays machine-readable; the confirmation uses the local wall clock.
+  assert.match(created.nextRunAt, /Z$/u)
+  assert.match(created.nextRunLocal, /^\d{4}-\d{2}-\d{2} 08:00（Asia\/Shanghai）$/u)
+  const reminder = definitions.get('imcron_remind').output.render({}, created)[0].text
+  assert.match(reminder, /08:00（Asia\/Shanghai）/u)
+  assert.doesNotMatch(reminder, /T\d{2}:\d{2}:\d{2}\.\d{3}Z/u)
+
+  const atInstant = new Date(Date.now() + 3 * 86_400_000).toISOString()
+  const once = await call('imcron_remind', { text: '资料', at: atInstant, timezone: 'Asia/Shanghai' })
+  const expected = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(new Date(once.nextRunAt))
+  assert.equal(once.nextRunLocal, `${expected}（Asia/Shanghai）`)
+
+  const listed = await call('imcron_list')
+  const entry = listed.jobs.find((candidate) => candidate.id === created.id)
+  assert.match(entry.nextRunLocal, /08:00（Asia\/Shanghai）$/u)
+  const listText = definitions.get('imcron_list').output.render({}, listed)[0].text
+  assert.doesNotMatch(listText, /T\d{2}:\d{2}:\d{2}\.\d{3}Z/u)
+})
+
 test('tools: group chat uses the group openid', async () => {
   const { call, dshIm } = await harness({ chatType: 'group', config: { allowGroup: true } })
   await call('imcron_remind', { text: '开会', every: { unit: 'day', count: 1, at: '09:00' } })
