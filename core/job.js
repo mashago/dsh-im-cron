@@ -8,20 +8,6 @@
 import { runCommand as defaultExec } from './exec.js'
 import { diag } from '../diag.js'
 
-const RETRYABLE_PENDING = new Set(['bot-not-connected', 'cancelled', 'provider-unavailable', 'channel-unavailable'])
-const NEEDS_REBIND = new Set(['unknown-bot', 'unknown-target'])
-const UNRETRYABLE = new Set([
-  'bad-request',
-  'invalid-target',
-  'target-conflict',
-  'target-rejected',
-  'capability-unavailable',
-  'target-changed',
-  'account-changed',
-  'delivery-failed',
-  'send-result-unknown',
-])
-
 const STDERR_LINES = 15
 const TEXT_TAIL_CHARS = 500
 
@@ -85,7 +71,12 @@ function shouldDeliver(job, ok) {
 
 /**
  * Deliver one text under the error policy.
- * @returns {Promise<{ status: 'sent'|'failed'|'pending'|'skipped', error?: string, attempts: number }>}
+ *
+ * The channel speaks the backend-neutral vocabulary from `channel/contract.js`,
+ * so this function never learns a backend's error names: it only decides between
+ * "sent", "retry as plain text once", "retry later" and "give up".
+ *
+ * @returns {Promise<{ status: 'sent'|'failed'|'pending'|'skipped', code?: string, error?: string, attempts: number }>}
  */
 async function deliverWithPolicy(send, job, text, { sleep = defaultSleep, logger = null, retryDelayMs = [5_000, 30_000] } = {}) {
   // No sender at all means "there is nowhere to deliver", not "the bot is
@@ -101,31 +92,28 @@ async function deliverWithPolicy(send, job, text, { sleep = defaultSleep, logger
     try {
       outcome = await send(job, text, plainTried ? { format: 'plain' } : undefined)
     } catch (error) {
-      outcome = { status: 'failed', error: String(error?.code ?? error?.message ?? error) }
+      outcome = { status: 'failed', code: 'permanent', detail: String(error?.code ?? error?.message ?? error) }
     }
     const status = outcome?.status ?? 'failed'
     if (status === 'sent') return { status: 'sent', attempts }
-    const code = outcome?.error ?? 'delivery-failed'
-    // A rich-text refusal is retried once as plain text; an unknown outcome is
-    // not retried again because the message may already be visible.
-    if (code === 'delivery-failed' && !plainTried) {
+    const code = typeof outcome?.code === 'string' ? outcome.code : 'permanent'
+    // A rich-text refusal may already be half visible; retry once as plain text,
+    // never more.
+    if (code === 'format' && !plainTried) {
       plainTried = true
       logger?.warn?.('[im-cron] markdown 投递失败，改用纯文本重发一次')
       continue
     }
-    if (status === 'pending' || RETRYABLE_PENDING.has(code)) {
+    if (status === 'pending' || code === 'transient') {
       const delay = retryDelayMs[attempts - 1]
       if (delay !== undefined) {
         logger?.warn?.(`[im-cron] 投递未完成（${code}），${Math.round(delay / 1000)}s 后重试（第 ${attempts} 次）`)
         await sleep(delay)
         continue
       }
-      return { status: 'pending', error: code, attempts }
+      return { status: 'pending', code, error: outcome?.detail ?? code, attempts }
     }
-    if (UNRETRYABLE.has(code) || NEEDS_REBIND.has(code)) {
-      return { status: 'failed', error: code, attempts }
-    }
-    return { status: 'failed', error: code, attempts }
+    return { status: 'failed', code, error: outcome?.detail ?? code, attempts }
   }
 }
 
@@ -186,7 +174,13 @@ export function createJobRunner({
         const timeoutSeconds = Number.isSafeInteger(requested) && requested >= 1 && requested <= 86_400
           ? requested
           : config.defaultTimeoutSeconds
-        const outcome = await exec({ argv: [script], cwd: config.scriptDir }, {
+        // The script root that validated this path when the job was created.
+        // A job created before per-target script directories has none and keeps
+        // the shared directory, so its cwd is unchanged.
+        const cwd = typeof job.payload.scriptRoot === 'string' && job.payload.scriptRoot !== ''
+          ? job.payload.scriptRoot
+          : config.scriptDir
+        const outcome = await exec({ argv: [script], cwd }, {
           timeoutSeconds,
           env: { IMCRON_JOB: job.id, IMCRON_OCCURRENCE: occurrenceIso },
           signal,
@@ -243,7 +237,7 @@ export function createJobRunner({
       const delivery = await deliverWithPolicy(send, job, text, { sleep, logger })
       record.deliver = { status: delivery.status, ...(delivery.error === undefined ? {} : { error: delivery.error }), attempts: delivery.attempts }
       delivered = delivery.status === 'sent'
-      if (delivery.status === 'failed' && NEEDS_REBIND.has(delivery.error)) patch.state = 'needs-rebind'
+      if (delivery.status === 'failed' && delivery.code === 'target-invalid') patch.state = 'needs-rebind'
     } else {
       record.deliver = { status: 'skipped' }
     }

@@ -12,8 +12,9 @@ import { Store } from './core/store.js'
 import { createJobRunner } from './core/job.js'
 import { createScheduler } from './core/scheduler.js'
 import { parseSchedule } from './core/schedule.js'
-import { createDshImChannel, probeDshIm } from './channel/dsh-im.js'
+import { backendFor } from './channel/index.js'
 import { createAgentTurn } from './core/agent-turn.js'
+import { TargetSettings, allowGroupOf, botChatUidOf } from './target-settings.js'
 import { installJobsRoutes } from './http-api.js'
 
 export const name = 'im-cron'
@@ -104,16 +105,18 @@ function defaultDeliver(kind) {
  * every use retries until the service answers.
  */
 export function createLazyChannel(ctx, config, logger) {
+  const backend = backendFor(config.channel)
   let built = null
-  let lastReason = 'service-missing'
+  let lastReason = backend === null ? `unknown-backend:${String(config.channel)}` : 'service-missing'
   const probe = () => {
-    const result = probeDshIm(ctx, config)
+    if (backend === null) return null
+    const result = backend.probe(ctx, config)
     if (!result.available) {
       lastReason = result.reason
       return null
     }
     lastReason = null
-    built = createDshImChannel(result.service, { logger })
+    built = backend.create(result.service, { logger })
     return built
   }
   const current = () => built ?? probe()
@@ -122,8 +125,9 @@ export function createLazyChannel(ctx, config, logger) {
     get reason() { return lastReason },
     send(job, text, options) {
       const channel = current()
+      // The backend is not up yet: that is a "try again later", not a bad job.
       return channel === null
-        ? Promise.resolve({ status: 'failed', error: 'channel-unavailable' })
+        ? Promise.resolve({ status: 'pending', code: 'transient', detail: 'channel-unavailable' })
         : channel.send(job, text, options)
     },
     resolveTarget(sessionId, options) {
@@ -238,6 +242,118 @@ export function installImSchedulePolicy(ctx, channel, logger) {
 }
 
 /**
+ * Give each chat session write access to its own script directory.
+ *
+ * The entry's `scriptDir` is the whole decision: a target with its own directory
+ * gets a session-scoped writable root (so the chat can create scripts without an
+ * approval prompt); a target using the shared directory gets nothing, so that
+ * directory stays operator-only.
+ *
+ * The host keeps the grant in memory only — it is lost on restart and on resume —
+ * so this runs on every `agent/created` and is idempotent per session.
+ * @returns {{ensure: (agent: object) => Promise<boolean>, dispose: () => void}}
+ */
+export function installScriptDirGrants(ctx, channel, targetSettings, logger) {
+  /** @type {Map<string, {dir: string, dispose: () => void}>} */
+  const grants = new Map()
+
+  const sandboxPolicy = () => {
+    try {
+      const service = typeof ctx?.get === 'function' ? ctx.get('sandboxPolicy') : undefined
+      return service !== null && service !== undefined && typeof service.registerWritableRoot === 'function'
+        ? service
+        : null
+    } catch {
+      return null
+    }
+  }
+
+  const release = (sessionId) => {
+    const current = grants.get(sessionId)
+    if (current === undefined) return
+    grants.delete(sessionId)
+    try {
+      current.dispose()
+    } catch {
+      // the host is already gone
+    }
+  }
+
+  async function ensure(agent) {
+    const session = agent?.session
+    const sessionId = session?.id
+    if (typeof sessionId !== 'string' || sessionId === '') return false
+    const policy = sandboxPolicy()
+    if (policy === null) return false
+
+    let described = null
+    try {
+      described = channel.describeConversationSync(sessionId)
+    } catch {
+      described = null
+    }
+    // The sync lookup is cold for a resumed session; the async one is authoritative.
+    if (described === null || described === undefined) {
+      try {
+        described = await channel.describeConversation(sessionId)
+      } catch {
+        described = null
+      }
+    }
+    if (described === null || described === undefined) return false
+
+    let target = null
+    try {
+      // Not `targetIdFor(described)`: a chat may already have a manually named
+      // target, and that id is the one the settings entry is keyed by.
+      target = await channel.describeTarget(sessionId)
+    } catch {
+      target = null
+    }
+    if (target === null) return false
+    const key = botChatUidOf(target)
+    if (key === null) return false
+    const dir = targetSettings.get(key)?.scriptDir
+    if (typeof dir !== 'string' || dir === '') return false
+
+    const current = grants.get(sessionId)
+    if (current !== undefined && current.dir === dir) return true
+    release(sessionId)
+    try {
+      const dispose = policy.registerWritableRoot(session, dir)
+      grants.set(sessionId, { dir, dispose })
+      logger?.info?.(`[im-cron] 已授权聊天会话写脚本目录 ${dir}（${sessionId}）`)
+      return true
+    } catch (error) {
+      logger?.warn?.(`[im-cron] 给聊天会话授权写 ${dir} 失败：${String(error?.message ?? error)}`)
+      return false
+    }
+  }
+
+  const listener = (payload) => {
+    void ensure(payload?.agent).catch(() => {})
+  }
+  let disposeListener = () => {}
+  try {
+    disposeListener = ctx.on('agent/created', listener, { global: true })
+  } catch (error) {
+    logger?.warn?.(`[im-cron] 无法监听 agent/created（脚本目录授权）：${String(error?.message ?? error)}`)
+  }
+
+  return {
+    ensure,
+    dispose() {
+      try {
+        disposeListener()
+      } catch {
+        // already disposed
+      }
+      for (const sessionId of [...grants.keys()]) release(sessionId)
+    },
+  }
+}
+
+/**
  * Parse and upsert operator-declared jobs from configuration. A malformed row
  * disables only that row.
  */
@@ -313,7 +429,7 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
   // The Loader's resolved config object: a volatile save updates these
   // references in place, so the group switch needs no restart.
   const liveConfig = rawConfig !== null && typeof rawConfig === 'object' ? rawConfig : {}
-  const liveGroupAllowed = () => {
+  const globalGroupAllowed = () => {
     const value = liveConfig.allowGroup
     if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
       try {
@@ -326,17 +442,34 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
   }
 
   const store = new Store(config.stateDir, { logger, now: clock })
-  const initial = probeDshIm(ctx, config)
+  // Per-target overrides live next to the job state but in their own file: the
+  // scheduler rewrites `state.json` on every claim, and a half-written settings
+  // file must never be able to take the scheduling watermarks down with it.
+  const targetSettings = new TargetSettings(config.stateDir, { logger, now: clock })
+  /**
+   * The group switch in force for one target: its own value, else the global
+   * row. A target with no entry keeps following the live global switch.
+   */
+  const liveGroupAllowed = (target = undefined) => {
+    const key = target === undefined || target === null ? null : botChatUidOf(target)
+    const entry = key === null ? undefined : targetSettings.get(key)
+    return allowGroupOf(entry, globalGroupAllowed())
+  }
+  const backend = backendFor(config.channel)
+  const initial = backend === null
+    ? { available: false, reason: `unknown-backend:${String(config.channel)}` }
+    : backend.probe(ctx, config)
   const im = createLazyChannel(ctx, config, logger)
   if (!initial.available) {
     logger.warn?.(`[im-cron] delivery=pending（${initial.reason}）—— 每次使用时会重试探测`)
   }
 
-  const agentTurn = createAgentTurn({ ctx, config, logger, now: clock, pollMs: (config.pollSeconds ?? 30) * 1000 })
+  const agentTurn = createAgentTurn({ ctx, config, logger, now: clock, pollMs: (config.pollSeconds ?? 30) * 1000, targetSettings })
   if (!agentTurn.available) logger.warn?.(`[im-cron] agent=unavailable（${agentTurn.reason}）`)
 
   const disposeSchedulePolicy = installImSchedulePolicy(ctx, im, logger)
   const disposeScheduleGuard = installImScheduleGuard(ctx, im, logger)
+  const scriptGrants = installScriptDirGrants(ctx, im, targetSettings, logger)
 
   const runner = createJobRunner({
     store,
@@ -369,6 +502,11 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
         logger.warn?.(`[im-cron] 卸载工具策略失败：${String(error)}`)
       }
     }
+    try {
+      scriptGrants.dispose()
+    } catch (error) {
+      logger.warn?.(`[im-cron] 撤销脚本目录授权失败：${String(error)}`)
+    }
     if (disposeJobsApi !== null) {
       try {
         disposeJobsApi()
@@ -382,8 +520,11 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
     ctx.effect(() => stop)
   }
 
-  const ready = scheduler
-    .ensureLoaded()
+  // `targets.json` must be in memory before the first deadline can fire: a job
+  // that ran on the global row would freeze that row into `task.config` and
+  // rebuild its session on the next run. Loading both, then arming, keeps the
+  // first run honest.
+  const ready = Promise.all([scheduler.ensureLoaded(), targetSettings.load()])
     .then(() => applyDeclaredJobs(scheduler, config, logger, clock(), { prune: jobsTrusted }))
     .then((count) => {
       logger.info?.(`[im-cron] delivery=${im.available ? 'dshIm' : 'pending'} agent=${agentTurn.available ? 'on' : 'off'} jobs=${count} stateDir=${config.stateDir}`)
@@ -393,17 +534,20 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
       logger.error?.(`[im-cron] 初始化失败：${String(error?.message ?? error)}`)
       return 0
     })
-
-  scheduler.start()
+    .finally(() => {
+      scheduler.start()
+    })
 
   const service = {
     version: 1,
     scheduler,
     store,
+    targetSettings,
     config,
     channel: im,
     agent: agentTurn,
     isGroupAllowed: liveGroupAllowed,
+    ensureScriptGrant: scriptGrants.ensure,
     get available() { return im.available },
     get reason() { return im.reason },
   }
@@ -420,6 +564,7 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
   return {
     scheduler,
     store,
+    targetSettings,
     config,
     channel: im,
     agent: agentTurn,

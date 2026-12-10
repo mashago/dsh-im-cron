@@ -1,7 +1,7 @@
 /**
  * Model-facing tools for dsh-im-cron (M3).
  *
- * Nine tools, three of them create work:
+ * Ten tools, three of them create work, one initialises per-chat settings:
  *   imcron_remind  fixed text at the scheduled time (no model, no shell)
  *   imcron_run     one configuration-declared command
  *   imcron_ask     one agent turn in the job's dedicated task session
@@ -20,6 +20,9 @@ import { hostTimezone } from './config.js'
 import { describeSchedule, formatLocalInstant, nextDue, nextRuns, parseSchedule } from './core/schedule.js'
 import { withoutExecutionState } from './core/scheduler.js'
 import { ScriptError, resolveScriptPath } from './core/scripts.js'
+import { routeForConversation } from './channel/dsh-im.js'
+import { getAgentSettings } from './agent-settings.js'
+import { SETTING_FIELDS, botChatUidOf, labelFor, scriptDirFor, sourceInfoOf } from './target-settings.js'
 
 export const name = 'im-cron-tools'
 export const inject = ['tools', 'imCron']
@@ -233,6 +236,59 @@ function createToolRuntime(ctx) {
     return sessionId
   }
 
+  /**
+   * The group switch that applies to this chat: its own override when the target
+   * is known, else the live global one.
+   *
+   * A target only becomes discoverable once dsh-im knows this conversation, so a
+   * failed lookup falls back to the global switch instead of failing the call.
+   */
+  async function allowGroupFor(im, sessionId) {
+    if (typeof im.isGroupAllowed !== 'function') return im.config.allowGroup
+    const fallback = im.isGroupAllowed()
+    let target = null
+    try {
+      target = await im.channel.describeTarget(sessionId)
+    } catch {
+      target = null
+    }
+    return target === null ? fallback : im.isGroupAllowed(target)
+  }
+
+  /** This chat's `targets.json` entry, when it has one. */
+  async function targetEntryFor(im, sessionId) {
+    if (im.targetSettings === undefined || im.targetSettings === null) return undefined
+    try {
+      const target = await im.channel.describeTarget(sessionId)
+      const key = target === null ? null : botChatUidOf(target)
+      return key === null ? undefined : im.targetSettings.get(key)
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Allowed script roots for this chat, in resolution order: its own directory
+   * (when it has one) then the shared one. A name present in both prefers the
+   * chat's own file.
+   * @returns {Promise<string[]>}
+   */
+  async function scriptRootsFor(im, sessionId) {
+    const shared = im.config.scriptDir
+    const own = scriptDirFor(await targetEntryFor(im, sessionId), shared)
+    return own === shared ? [shared] : [own, shared]
+  }
+
+  /** Best-effort re-registration of the chat's script-directory write grant. */
+  function ensureGrant(im, exec) {
+    try {
+      const result = typeof im.ensureScriptGrant === 'function' ? im.ensureScriptGrant(exec?.agent) : null
+      if (result !== null && typeof result.catch === 'function') result.catch(() => {})
+    } catch {
+      // The grant only removes an approval prompt; the run works without it.
+    }
+  }
+
   function zoneOf(im, explicit) {
     return explicit ?? im.config.timezone ?? hostTimezone()
   }
@@ -301,10 +357,13 @@ function createToolRuntime(ctx) {
       throw new ToolError('too-many-jobs', `任务总数已达上限 ${im.config.maxJobs}`)
     }
     const name = defaultName(payload)
+    // The per-target group switch has to be known *before* resolveTarget runs:
+    // that call is what refuses a group when the switch is off.
+    const allowGroup = await allowGroupFor(im, sessionId)
     const target = await channel.resolveTarget(sessionId, {
       jobName: name,
       allowChannels: im.config.allowChannels,
-      allowGroup: typeof im.isGroupAllowed === 'function' ? im.isGroupAllowed() : im.config.allowGroup,
+      allowGroup,
     }).catch((error) => {
       throw new ToolError(error?.code ?? 'resolve-target-failed', error?.message ?? String(error))
     })
@@ -322,7 +381,15 @@ function createToolRuntime(ctx) {
     const job = {
       id: newId(),
       name,
-      target: { botId: target.botId, targetId: target.targetId, channel: target.channel, label: name },
+      target: {
+        botId: target.botId,
+        targetId: target.targetId,
+        channel: target.channel,
+        label: name,
+        // Frozen identity: the run looks up per-target settings by this, so it
+        // must not be recomputed from a backend's current vocabulary.
+        ...(target.botChatUid === undefined ? {} : { botChatUid: target.botChatUid }),
+      },
       schedule,
       payload,
       deliver,
@@ -434,14 +501,13 @@ function createToolRuntime(ctx) {
       properties: {
         script: (() => {
           const dir = scriptDirNow()
-          const where = dir === null
-            ? 'inside the plugin workspace directory'
-            : `in ${dir}`
+          const shared = dir === null ? 'the shared plugin workspace directory' : dir
           const example = dir === null ? '"stock-report.sh"' : `"${dir}/stock-report.sh"`
           return {
             type: 'string',
-            description: `Script to run: a file name ${where} (e.g. "stock-report.sh"), or an absolute path that lives `
-              + `${where}. Example resolved path: ${example}. It must be an existing executable file with a shebang line. `
+            description: 'Script to run: a file name in the allowed script directories (this chat\'s own directory '
+              + `first, then the shared one: ${shared}), or an absolute path inside one of them. Example resolved path: `
+              + `${example}. It must be an existing executable file with a shebang line. `
               + 'Free-form shell commands are not accepted here.',
           }
         })(),
@@ -467,7 +533,22 @@ function createToolRuntime(ctx) {
     },
     async execute(args, exec) {
       const im = runtime()
-      const scriptPath = await resolveScript(im.config.scriptDir, args.script)
+      const sessionId = sessionIdOf(exec)
+      ensureGrant(im, exec)
+      // Own directory first, then the shared one: the chat keeps access to
+      // operator-maintained scripts while its own files stay separate.
+      const roots = await scriptRootsFor(im, sessionId)
+      let picked = null
+      let refusal = null
+      for (const root of roots) {
+        try {
+          picked = { path: await resolveScript(root, args.script), root }
+          break
+        } catch (error) {
+          if (refusal === null) refusal = error
+        }
+      }
+      if (picked === null) throw refusal
       const schedule = parseToolSchedule(im, args)
       const timeoutSeconds = validateTimeoutSeconds(args.timeoutSeconds)
       return await createJob({
@@ -476,7 +557,10 @@ function createToolRuntime(ctx) {
         schedule,
         payload: {
           kind: 'command',
-          script: scriptPath,
+          script: picked.path,
+          // Frozen with the path: changing a script directory later must not
+          // move the cwd of a job that is already scheduled.
+          scriptRoot: picked.root,
           ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
         },
         deliver: validateNotify(args.notify, { allowed: ['always', 'on-failure', 'never'], fallback: 'on-failure', label: 'imcron_run' }),
@@ -543,6 +627,85 @@ function createToolRuntime(ctx) {
         deliver: validateNotify(args.notify, { allowed: ['always', 'never'], fallback: 'always', label: 'imcron_ask' }),
         maxRuns: validateMaxRuns(args.maxRuns),
       })
+    },
+  }
+
+  tools.imcron_init = {
+    name: 'imcron_init',
+    description: 'Create this chat\'s own copy of the scheduled-task settings: working directory, agent preset, '
+      + 'model, reasoning effort, permission preset, the group switch and (later, from the page) its own script '
+      + 'directory. The copy starts as the current global defaults. '
+      + 'After it exists the copy is edited ONLY in the DSH Plugins page -> dsh-im-cron -> 会话设置. '
+      + 'This tool can NOT change it afterwards; calling it again just returns the existing copy. '
+      + 'Never promise the user that a setting can be changed from the chat. '
+      + 'Use it only when the user asks for this chat to have its own scheduled-task settings; creating a task '
+      + 'does not need it. Args: none.',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    output: {
+      schema: outputSchema({
+        ok: { type: 'boolean' },
+        created: { type: 'boolean' },
+        targetId: { type: 'string' },
+        label: { type: 'string' },
+        note: { type: 'string' },
+      }),
+      render: (_args, value) => textResult(value.note),
+    },
+    async execute(_args, exec) {
+      const im = runtime()
+      const channel = channelOrThrow(im)
+      if (im.targetSettings === undefined || im.targetSettings === null) {
+        throw new ToolError('cron-unavailable', '定时任务插件尚未就绪')
+      }
+      const sessionId = sessionIdOf(exec)
+      const described = await channel.describeConversation(sessionId)
+      if (described === null || described === undefined) {
+        throw new ToolError('not-an-im-session', '当前会话不在任何 IM 渠道上，无法建立这个聊天的独立配置')
+      }
+      // Validation only, and `allowGroup: true` on purpose: a group must be able
+      // to initialise its configuration while the group switch is off, otherwise
+      // the operator could never turn that group on.
+      try {
+        routeForConversation(described, { allowChannels: im.config.allowChannels, allowGroup: true })
+      } catch (error) {
+        throw new ToolError(error?.code ?? 'not-an-im-session', error?.message ?? String(error))
+      }
+
+      const target = await channel.describeTarget(sessionId)
+      const key = target === null ? null : botChatUidOf(target)
+      if (key === null) throw new ToolError('not-an-im-session', '拿不到这个聊天的投递目标，无法建立配置')
+
+      const existing = im.targetSettings.get(key)
+      if (existing !== undefined) {
+        const label = existing.label || target.targetId
+        return {
+          ok: true,
+          created: false,
+          targetId: target.targetId,
+          label,
+          note: `这个聊天已经有独立配置（${label}），请到插件页 → dsh-im-cron → 会话设置 修改；聊天里不能改。`,
+        }
+      }
+
+      const global = getAgentSettings()
+      const snapshot = {}
+      for (const field of SETTING_FIELDS) snapshot[field] = global[field] ?? ''
+      const label = labelFor(described, target)
+      const allowGroup = typeof im.isGroupAllowed === 'function' ? im.isGroupAllowed() : im.config.allowGroup
+      await im.targetSettings.upsert(target, {
+        ...snapshot,
+        allowGroup: allowGroup === true,
+        label,
+        chatSourceInfo: sourceInfoOf(described, new Date()),
+      })
+      ensureGrant(im, exec)
+      return {
+        ok: true,
+        created: true,
+        targetId: target.targetId,
+        label,
+        note: `已为「${label}」建立独立配置（当前全局默认值的一份快照）。之后请在插件页 → dsh-im-cron → 会话设置 修改，聊天里不能改。`,
+      }
     },
   }
 
@@ -796,12 +959,18 @@ function createToolRuntime(ctx) {
           target = await im.channel.resolveTarget(sessionId, {
             jobName: job.name,
             allowChannels: im.config.allowChannels,
-            allowGroup: typeof im.isGroupAllowed === 'function' ? im.isGroupAllowed() : im.config.allowGroup,
+            allowGroup: await allowGroupFor(im, sessionId),
           })
         } catch (error) {
           throw new ToolError(error?.code ?? 'resolve-target-failed', error?.message ?? String(error))
         }
-        next.target = { ...job.target, botId: target.botId, targetId: target.targetId, channel: target.channel }
+        next.target = {
+          ...job.target,
+          botId: target.botId,
+          targetId: target.targetId,
+          channel: target.channel,
+          ...(target.botChatUid === undefined ? {} : { botChatUid: target.botChatUid }),
+        }
       }
       await im.scheduler.upsertJob(withoutExecutionState(next))
       return { ok: true, id: job.id, enabled: true }

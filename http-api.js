@@ -14,9 +14,12 @@
  *   POST /imcron/jobs/action   ← { id, action: 'pause'|'resume'|'delete' }
  */
 import { JOB_ACTIONS, applyJobAction, collectJobs } from './jobs-view.js'
+import { applyTargetAction, collectTargets } from './targets-view.js'
 
 export const JOBS_PATH = '/imcron/jobs'
 export const JOBS_ACTION_PATH = '/imcron/jobs/action'
+export const TARGETS_PATH = '/imcron/targets'
+export const TARGET_ACTION_PATH = '/imcron/targets/settings'
 
 const MAX_BODY_BYTES = 4096
 
@@ -129,58 +132,95 @@ export function createJobsHandlers(service, { now = () => new Date(), admit } = 
         : outcome.code === 'bad-action' ? 400 : 409
       return { status, body: { ok: false, ...outcome } }
     },
+
+    async targets(request) {
+      const denied = gate(request)
+      if (denied !== null) return denied
+      try {
+        const targets = await collectTargets(service, now())
+        return { status: 200, body: { ok: true, now: now().toISOString(), targets } }
+      } catch (error) {
+        return {
+          status: 500,
+          body: { ok: false, code: 'internal', message: String(error?.message ?? error) },
+        }
+      }
+    },
+
+    async targetAction(request, body) {
+      const denied = gate(request)
+      if (denied !== null) return denied
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+        return { status: 400, body: { ok: false, code: 'bad-request' } }
+      }
+      const outcome = await applyTargetAction(service, body)
+      if (outcome.ok) return { status: 200, body: outcome }
+      const status = outcome.code === 'dir-conflict'
+        || outcome.code === 'marker-invalid'
+        || outcome.code === 'marker-unreadable' ? 409
+        : outcome.code === 'script-dir-unavailable' ? 503 : 400
+      return { status, body: outcome }
+    },
   }
 }
 
-/** Mount both routes on one Web server; returns the disposer. */
+/** Mount the owner-only routes on one Web server; returns the disposer. */
 function registerRoutes(webServer, admit, service) {
   const handlers = createJobsHandlers(service, { admit })
-  const disposeList = webServer.register({
-    kind: 'exact',
-    path: JOBS_PATH,
-    handler: async (req, res) => {
-      if (req.method !== 'GET') {
-        sendJson(res, 405, { ok: false, code: 'method-not-allowed' })
-        return
-      }
-      const outcome = await handlers.list(req)
-      sendJson(res, outcome.status, outcome.body)
-    },
-  })
-  let disposeAction
-  try {
-    disposeAction = webServer.register({
+  const disposes = []
+
+  /** Mount one exact path; POST reads and validates its body only after admission. */
+  const mount = (path, method, handle) => {
+    disposes.push(webServer.register({
       kind: 'exact',
-      path: JOBS_ACTION_PATH,
+      path,
       handler: async (req, res) => {
-        if (req.method !== 'POST') {
+        if (req.method !== method) {
           sendJson(res, 405, { ok: false, code: 'method-not-allowed' })
           return
         }
-        const denied = handlers.authorize(req)
-        if (denied !== null) {
-          sendJson(res, denied.status, denied.body)
-          return
+        if (method === 'POST') {
+          const denied = handlers.authorize(req)
+          if (denied !== null) {
+            sendJson(res, denied.status, denied.body)
+            return
+          }
         }
         let body
-        try {
-          body = await readJsonBody(req)
-        } catch (error) {
-          const status = error?.code === 'body-too-large' ? 413 : 400
-          sendJson(res, status, { ok: false, code: error?.code ?? 'bad-request' })
-          return
+        if (method === 'POST') {
+          try {
+            body = await readJsonBody(req)
+          } catch (error) {
+            const status = error?.code === 'body-too-large' ? 413 : 400
+            sendJson(res, status, { ok: false, code: error?.code ?? 'bad-request' })
+            return
+          }
         }
-        const outcome = await handlers.action(req, body)
+        const outcome = await handle(req, body)
         sendJson(res, outcome.status, outcome.body)
       },
-    })
+    }))
+  }
+
+  try {
+    mount(JOBS_PATH, 'GET', (request) => handlers.list(request))
+    mount(JOBS_ACTION_PATH, 'POST', (request, body) => handlers.action(request, body))
+    mount(TARGETS_PATH, 'GET', (request) => handlers.targets(request))
+    mount(TARGET_ACTION_PATH, 'POST', (request, body) => handlers.targetAction(request, body))
   } catch (error) {
-    // Do not leave half a surface behind when the second path is taken.
-    disposeList()
+    // Do not leave half a surface behind when a later path is taken.
+    for (const dispose of disposes) {
+      try {
+        dispose()
+      } catch {
+        // the server may already be gone
+      }
+    }
     throw error
   }
+
   return () => {
-    for (const dispose of [disposeList, disposeAction]) {
+    for (const dispose of disposes) {
       try {
         dispose()
       } catch {

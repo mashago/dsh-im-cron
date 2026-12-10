@@ -377,3 +377,21 @@ test('client: row details format relative time, duration, and active hours', () 
   assert.equal(internals.describeActiveHours(null), '')
   assert.equal(internals.describeActiveHours({ start: 'x', end: 2 }), '')
 })
+
+test('client: the source summary names the chat behind a target', () => {
+  assert.equal(
+    internals.sourceSummary({ channel: 'qq', conversationKey: 'c2c:OPENID-1', chatType: 'dm', senderName: '张三' }),
+    'qq · c2c:OPENID-1 · 私聊 · 张三',
+  )
+  assert.equal(internals.sourceSummary({ channel: 'qq', chatType: 'group', senderName: null }), 'qq · 群聊')
+  assert.equal(internals.sourceSummary(null), '')
+})
+
+test('client: target errors are translated and unknown codes fall through', () => {
+  assert.equal(internals.targetErrorText('dir-conflict'), '该目录已经属于另一个聊天，请人工处理')
+  assert.equal(internals.targetErrorText('marker-invalid'), '目录标记文件损坏，请人工处理')
+  assert.equal(internals.targetErrorText('something-else'), null)
+  assert.deepEqual(Object.keys(internals.TARGET_FIELD_LABELS), [
+    'cwd', 'agentPreset', 'provider', 'model', 'reasoningEffort', 'permissionPreset',
+  ])
+})

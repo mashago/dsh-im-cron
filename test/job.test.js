@@ -179,7 +179,7 @@ test('job: a channel that is not ready is retried, not failed', async () => {
   const send = async () => {
     attempts.push('try')
     return attempts.length === 1
-      ? { status: 'failed', error: 'channel-unavailable' }
+      ? { status: 'pending', code: 'transient', detail: 'channel-unavailable' }
       : { status: 'sent' }
   }
   const sleeps = []
@@ -197,7 +197,7 @@ test('job: an unavailable channel ends as pending after the backoff', async () =
   const attempts = []
   const send = async () => {
     attempts.push('try')
-    return { status: 'failed', error: 'channel-unavailable' }
+    return { status: 'pending', code: 'transient', detail: 'channel-unavailable' }
   }
   const sleeps = []
   const runner = createJobRunner({ store, config, logger: null, now: () => NOW, send, sleep: async (ms) => sleeps.push(ms) })
@@ -216,7 +216,7 @@ test('job: a markdown refusal falls back to plain text once', async () => {
   const send = async (_job, _text, options) => {
     formats.push(options?.format ?? 'markdown')
     return formats.length === 1
-      ? { status: 'failed', error: 'delivery-failed' }
+      ? { status: 'failed', code: 'format', detail: 'delivery-failed' }
       : { status: 'sent' }
   }
   const runner = createJobRunner({ store, config, logger: null, now: () => NOW, send })
@@ -233,7 +233,7 @@ test('job: an uncertain markdown failure is not retried', async () => {
   let calls = 0
   const send = async () => {
     calls += 1
-    return { status: 'failed', error: 'delivery-failed' }
+    return { status: 'failed', code: 'format', detail: 'delivery-failed' }
   }
   const runner = createJobRunner({ store, config, logger: null, now: () => NOW, send, sleep: async () => {} })
   const { record } = await runner.run({ job: job(), occurrence: NOW })
@@ -247,7 +247,7 @@ test('job: needs-rebind delivery error marks the job', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'imcron-job-'))
   const { config } = parseConfig({ stateDir: dir })
   const store = new Store(dir)
-  const send = async () => ({ status: 'failed', error: 'unknown-target' })
+  const send = async () => ({ status: 'failed', code: 'target-invalid', detail: 'unknown-target' })
   const runner = createJobRunner({ store, config, logger: null, now: () => NOW, send })
   const { patch } = await runner.run({ job: job(), occurrence: NOW })
   assert.equal(patch.state, 'needs-rebind')
@@ -297,4 +297,28 @@ test('job: a script path containing a space runs, because the file is spawned di
   assert.equal(record.result.kind, 'ok')
   assert.equal(record.result.exit, 0)
   assert.equal(sent[0], 'spaced-ok')
+})
+
+test('job: a frozen scriptRoot is the spawn cwd, and an old job keeps the shared one', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'imcron-job-'))
+  const { config } = parseConfig({ stateDir: dir })
+  const calls = []
+  const exec = async (spec) => {
+    calls.push(spec)
+    return { exitCode: 0, stdout: 'ok', stderr: '' }
+  }
+  const runner = createJobRunner({
+    store: new Store(dir),
+    config,
+    logger: null,
+    now: () => NOW,
+    send: async () => ({ status: 'sent' }),
+    exec,
+    sleep: async () => {},
+  })
+  const schedule = { kind: 'at', at: '2026-11-20T02:00:00.000Z' }
+  await runner.run({ job: { id: 'imc-new', name: 'new', deliver: 'never', schedule, payload: { kind: 'command', script: '/tmp/new.sh', scriptRoot: '/own-dir' } } })
+  await runner.run({ job: { id: 'imc-old', name: 'old', deliver: 'never', schedule, payload: { kind: 'command', script: '/tmp/old.sh' } } })
+  assert.equal(calls[0].cwd, '/own-dir')
+  assert.equal(calls[1].cwd, config.scriptDir)
 })

@@ -9,10 +9,12 @@ import { createJobRunner } from '../core/job.js'
 import { createScheduler } from '../core/scheduler.js'
 import { Store } from '../core/store.js'
 import { apply } from '../tools.js'
+import { TargetSettings, botChatUidOf } from '../target-settings.js'
+import { setAgentSettings } from '../agent-settings.js'
 
 const NOW = new Date('2026-11-20T01:00:00+08:00')
 
-function fakeDshIm({ chatType = 'dm' } = {}) {
+function fakeDshIm({ chatType = 'dm', bound = true } = {}) {
   const targets = []
   const calls = { createTarget: [], send: [] }
   const described = () => (chatType === 'group'
@@ -25,10 +27,10 @@ function fakeDshIm({ chatType = 'dm' } = {}) {
       return { sent: true }
     },
     describeConversationSync(sessionId) {
-      return typeof sessionId === 'string' && sessionId !== '' ? described() : null
+      return bound && typeof sessionId === 'string' && sessionId !== '' ? described() : null
     },
     async describeConversation() {
-      return described()
+      return bound ? described() : null
     },
     async listTargets(botId) {
       return { botId, channel: 'qq', targets: targets.map((target) => ({ ...target })) }
@@ -42,7 +44,7 @@ function fakeDshIm({ chatType = 'dm' } = {}) {
   return { service, targets, calls }
 }
 
-async function harness({ config: configOverrides = {}, chatType = 'dm', agentAvailable = true } = {}) {
+async function harness({ config: configOverrides = {}, chatType = 'dm', agentAvailable = true, bound = true } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'imcron-tools-'))
   const { config } = parseConfig({
     stateDir: dir,
@@ -57,7 +59,7 @@ async function harness({ config: configOverrides = {}, chatType = 'dm', agentAva
   await chmod(join(dir, 'workspace', 'echo.sh'), 0o755)
   await writeFile(join(dir, 'workspace', 'fail.sh'), '#!/bin/sh\nexit 1\n')
   await chmod(join(dir, 'workspace', 'fail.sh'), 0o755)
-  const dshIm = fakeDshIm({ chatType })
+  const dshIm = fakeDshIm({ chatType, bound })
   const channel = createDshImChannel(dshIm.service)
   const agent = {
     available: agentAvailable,
@@ -69,7 +71,15 @@ async function harness({ config: configOverrides = {}, chatType = 'dm', agentAva
   const scheduler = createScheduler({ store, config, runner, logger: null, now: () => NOW, pollMs: 1_000 })
   await scheduler.ensureLoaded()
 
-  const imCron = { version: 1, scheduler, store, config, channel, agent, available: true }
+  const targetSettings = new TargetSettings(dir, { now: () => NOW })
+  await targetSettings.load()
+  const isGroupAllowed = (target) => {
+    if (target === undefined || target === null) return config.allowGroup
+    const key = botChatUidOf(target)
+    const entry = key === null ? undefined : targetSettings.get(key)
+    return entry !== undefined && typeof entry.allowGroup === 'boolean' ? entry.allowGroup : config.allowGroup
+  }
+  const imCron = { version: 1, scheduler, store, config, channel, agent, targetSettings, isGroupAllowed, available: true }
   const definitions = new Map()
   const warnings = []
   const sections = []
@@ -95,13 +105,13 @@ async function harness({ config: configOverrides = {}, chatType = 'dm', agentAva
     assert.ok(definition !== undefined, `tool ${name} should be registered`)
     return await definition.execute(args, exec)
   }
-  return { dir, store, config, scheduler, dshIm, imCron, definitions, warnings, sections, exec, call }
+  return { dir, store, config, scheduler, dshIm, imCron, targetSettings, definitions, warnings, sections, exec, call }
 }
 
-test('tools: all eight tools register with model-facing descriptions', async () => {
+test('tools: all ten tools register with model-facing descriptions', async () => {
   const { definitions } = await harness()
   assert.deepEqual([...definitions.keys()].sort(), [
-    'imcron_ask', 'imcron_list', 'imcron_pause', 'imcron_remind', 'imcron_remove',
+    'imcron_ask', 'imcron_init', 'imcron_list', 'imcron_pause', 'imcron_remind', 'imcron_remove',
     'imcron_resume', 'imcron_run', 'imcron_trigger', 'imcron_update',
   ])
   assert.match(definitions.get('imcron_ask').description, /Do NOT use it/u)
@@ -152,6 +162,7 @@ test('tools: remind creates a notify job bound to the private chat address', asy
     targetId: dshIm.targets[0].targetId,
     channel: 'qq',
     label: '写日报',
+    botChatUid: `bot-1:${dshIm.targets[0].targetId}`,
   })
 })
 
@@ -578,7 +589,7 @@ test('tools: a missing systemPrompt service is tolerated', async () => {
     logger: () => ({ warn: (m) => warnings.push(String(m)), info() {}, error() {} }),
   }
   assert.doesNotThrow(() => apply(ctx))
-  assert.equal(definitions.size, 9)
+  assert.equal(definitions.size, 10)
   assert.match(warnings.join('\n'), /systemPrompt/u)
 })
 
@@ -735,4 +746,80 @@ test('tools: without the service the run schema still describes the script requi
   // No path was knowable, so the example falls back to a bare name.
   assert.match(description, /"stock-report\.sh"/u)
   assert.doesNotMatch(description, /null/u)
+})
+
+test('tools: imcron_init snapshots the global row and is idempotent', async () => {
+  const { call, targetSettings, imCron } = await harness()
+  setAgentSettings({ cwd: '/global-cwd', model: 'global-model' })
+  try {
+    const first = await call('imcron_init')
+    assert.equal(first.created, true)
+    assert.match(first.note, /会话设置/u)
+
+    const target = await imCron.channel.describeTarget('session-chat-1')
+    const entry = targetSettings.get(botChatUidOf(target))
+    assert.equal(entry.cwd, '/global-cwd')
+    assert.equal(entry.model, 'global-model')
+    assert.equal(entry.allowGroup, false)
+    assert.equal(typeof entry.label, 'string')
+    assert.equal(entry.chatSourceInfo.channel, 'qq')
+
+    setAgentSettings({ cwd: '/changed-after-init' })
+    const second = await call('imcron_init')
+    assert.equal(second.created, false)
+    assert.equal(targetSettings.get(botChatUidOf(target)).cwd, '/global-cwd')
+  } finally {
+    setAgentSettings({})
+  }
+})
+
+test('tools: imcron_init refuses a session that is not on an IM channel', async () => {
+  const { call } = await harness({ bound: false })
+  await assert.rejects(call('imcron_init'), (error) => error.code === 'not-an-im-session')
+})
+
+test('tools: a group can initialise while the group switch is off, and its own switch then re-enables tasks', async () => {
+  const { call, targetSettings, imCron } = await harness({ chatType: 'group', config: { allowGroup: false } })
+  const created = await call('imcron_init')
+  assert.equal(created.created, true)
+
+  await assert.rejects(
+    call('imcron_remind', { text: '组内提醒', cron: '0 9 * * *' }),
+    (error) => error.code === 'group-disabled',
+  )
+
+  const target = await imCron.channel.describeTarget('session-chat-1')
+  await targetSettings.upsert(target, { allowGroup: true })
+  const job = await call('imcron_remind', { text: '组内提醒', cron: '0 9 * * *' })
+  assert.equal(job.ok, true)
+})
+
+test('tools: imcron_run prefers the chat own script directory and freezes its root', async () => {
+  const { dir, call, targetSettings, scheduler, imCron } = await harness()
+  const ownDir = join(dir, 'own-scripts')
+  await mkdir(ownDir, { recursive: true })
+  await writeFile(join(ownDir, 'echo.sh'), '#!/bin/sh\nprintf own\n')
+  await chmod(join(ownDir, 'echo.sh'), 0o755)
+  await writeFile(join(ownDir, 'own.sh'), '#!/bin/sh\nprintf own-only\n')
+  await chmod(join(ownDir, 'own.sh'), 0o755)
+
+  const target = await imCron.channel.describeTarget('session-chat-1')
+  await targetSettings.upsert(target, { scriptDir: ownDir })
+
+  const created = await call('imcron_run', { script: 'echo.sh', cron: '0 9 * * *' })
+  const job = scheduler.getJob(created.id)
+  assert.equal(job.payload.script, await realpath(join(ownDir, 'echo.sh')))
+  assert.equal(job.payload.scriptRoot, ownDir)
+
+  // The shared directory is still reachable for scripts the chat does not own.
+  const shared = await call('imcron_run', { script: 'fail.sh', cron: '0 10 * * *' })
+  assert.equal(scheduler.getJob(shared.id).payload.scriptRoot, join(dir, 'workspace'))
+})
+
+test('tools: imcron_run reports the refusal when no allowed root has the script', async () => {
+  const { call } = await harness()
+  await assert.rejects(
+    call('imcron_run', { script: 'missing.sh', cron: '0 9 * * *' }),
+    (error) => error.code === 'script-not-found',
+  )
 })

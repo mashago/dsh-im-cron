@@ -1241,6 +1241,302 @@ window.__ModuleLoader__.load({
             ...bucket.jobs.map((job) => row(job, bucket.status))))))))
     }
 
+    const TARGETS_PATH = '/imcron/targets'
+    const TARGET_ACTION_PATH = '/imcron/targets/settings'
+
+    const TARGET_FIELD_LABELS = Object.freeze({
+      cwd: '工作目录',
+      agentPreset: 'Agent preset',
+      provider: '模型提供方',
+      model: '模型',
+      reasoningEffort: '思考强度',
+      permissionPreset: '权限档',
+    })
+
+    const TARGET_ERRORS = Object.freeze({
+      'bad-target': '缺少投递目标参数',
+      'bad-settings': '设置格式不正确',
+      'unknown-setting': '包含无法识别的设置项',
+      'setting-too-long': '设置值过长',
+      'label-too-long': 'label 最长 80 个字符',
+      'dir-conflict': '该目录已经属于另一个聊天，请人工处理',
+      'marker-invalid': '目录标记文件损坏，请人工处理',
+      'marker-unreadable': '无法读取目录标记文件',
+      'script-dir-unavailable': '当前没有可用的脚本目录',
+      'bad-action': '无效的操作',
+    })
+
+    function targetErrorText(code) {
+      return typeof code === 'string' ? TARGET_ERRORS[code] ?? null : null
+    }
+
+    async function readTargetPayload(response) {
+      const payload = await response.json().catch(() => null)
+      if (response.ok !== true || payload?.ok !== true) {
+        throw new Error(targetErrorText(payload?.code) ?? payload?.detail ?? payload?.message ?? `HTTP ${response.status}`)
+      }
+      return payload
+    }
+
+    async function fetchTargets() {
+      const response = await fetch(TARGETS_PATH, {
+        headers: { accept: 'application/json' },
+        credentials: 'same-origin',
+      })
+      const payload = await readTargetPayload(response)
+      return Array.isArray(payload.targets) ? payload.targets : []
+    }
+
+    async function runTargetAction(body) {
+      const response = await fetch(TARGET_ACTION_PATH, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(body),
+      })
+      return await readTargetPayload(response)
+    }
+
+    /** One line that identifies the chat behind a target. */
+    function sourceSummary(info) {
+      if (info === null || typeof info !== 'object') return ''
+      const chatType = info.chatType === 'dm' ? '私聊' : info.chatType === 'group' ? '群聊' : info.chatType
+      return [info.channel, info.conversationKey, chatType, info.senderName]
+        .filter((part) => typeof part === 'string' && part !== '')
+        .join(' · ')
+    }
+
+    function inheritedHint(effective, name) {
+      const value = effective?.[name]
+      return `留空 = 继承全局：${typeof value === 'string' && value !== '' ? value : '（未设置）'}`
+    }
+
+    /** Editor for one initialised target. */
+    function TargetEditor({ row, onChanged }) {
+      const [draft, setDraft] = React.useState(() => ({ ...row.settings, label: row.label }))
+      const [allowGroup, setAllowGroup] = React.useState(row.settings.allowGroup === true)
+      const [busy, setBusy] = React.useState(false)
+      const [error, setError] = React.useState(null)
+      const catalogState = useModelCatalog()
+      const permissionState = usePermissionCatalog()
+
+      React.useEffect(() => {
+        setDraft({ ...row.settings, label: row.label })
+        setAllowGroup(row.settings.allowGroup === true)
+      }, [row.key, row.updatedAt])
+
+      const effective = row.effective ?? {}
+      const catalogReady = catalogState.status === 'ready' && catalogState.value !== null
+      const entry = catalogReady ? modelEntry(catalogState.value, draft.provider, draft.model) : undefined
+      const providerSet = cleanId(draft.provider) !== ''
+      const modelSet = cleanId(draft.model) !== ''
+      const modelLabel = providerSet && modelSet
+        ? entry?.name ?? `${draft.provider}/${draft.model}`
+        : providerSet ? `${draft.provider}/（未选模型）`
+          : modelSet ? `（未选提供方）/${draft.model}`
+            : '跟随全局 / 部署默认'
+
+      const run = async (body) => {
+        setBusy(true)
+        setError(null)
+        try {
+          await runTargetAction({
+            botId: row.botId, targetId: row.targetId, channel: row.channel, botChatUid: row.botChatUid, ...body,
+          })
+          await onChanged()
+          return true
+        } catch (failure) {
+          setError(String(failure?.message ?? failure))
+          return false
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const submit = async (event) => {
+        event.preventDefault()
+        const settings = {}
+        for (const name of Object.keys(TARGET_FIELD_LABELS)) settings[name] = String(draft[name] ?? '').trim()
+        await run({ action: 'save', label: String(draft.label ?? ''), allowGroup, settings })
+      }
+
+      const textField = (name) => h('label', { key: name, style: styles.field },
+        h('span', { style: styles.label }, TARGET_FIELD_LABELS[name]),
+        h('input', {
+          value: draft[name] ?? '',
+          disabled: busy,
+          placeholder: inheritedHint(effective, name),
+          style: styles.input,
+          onChange: (event) => setDraft({ ...draft, [name]: event.target.value }),
+        }))
+
+      return h('form', { onSubmit: submit, style: styles.form },
+        h('label', { style: styles.field },
+          h('span', { style: styles.label }, 'label'),
+          h('input', {
+            value: draft.label ?? '',
+            disabled: busy,
+            style: styles.input,
+            onChange: (event) => setDraft({ ...draft, label: event.target.value }),
+          }),
+          h('small', { style: styles.hint }, '列表里显示的名字，留空则回退到自动生成的规则。')),
+        textField('cwd'),
+        textField('agentPreset'),
+        catalogReady
+          ? h('div', { key: 'model', style: styles.field },
+            h('span', { style: styles.label }, '模型'),
+            h(Picker, {
+              value: modelLabel,
+              disabled: busy,
+              options: modelOptions(catalogState.value, draft),
+              onSelect: (patch) => setDraft({ ...draft, ...patch }),
+            }),
+            h('small', { style: styles.hint }, inheritedHint(effective, 'provider')))
+          : h(React.Fragment, null, textField('provider'), textField('model')),
+        catalogReady
+          ? h('div', { key: 'effort', style: styles.field },
+            h('span', { style: styles.label }, '思考强度'),
+            h(Picker, {
+              value: cleanId(draft.reasoningEffort) === ''
+                ? '跟随全局 / 模型默认'
+                : effortName(entry, draft.reasoningEffort),
+              disabled: busy || entry?.reasoning === undefined,
+              options: effortOptions(entry, draft.reasoningEffort),
+              onSelect: (patch) => setDraft({ ...draft, ...patch }),
+            }))
+          : textField('reasoningEffort'),
+        h('div', { key: 'permission', style: styles.field },
+          h('span', { style: styles.label }, '任务会话权限档'),
+          h(Picker, {
+            value: permissionLabel(permissionState.value, draft.permissionPreset),
+            disabled: busy,
+            options: permissionOptions(permissionState.value, draft.permissionPreset),
+            onSelect: (patch) => setDraft({ ...draft, ...patch }),
+          }),
+          h('small', { style: styles.hint }, inheritedHint(effective, 'permissionPreset'))),
+        h('div', { key: 'allowGroup', style: styles.field },
+          h('label', { style: styles.checkboxLabel },
+            h('input', {
+              type: 'checkbox',
+              checked: allowGroup,
+              disabled: busy,
+              onChange: (event) => setAllowGroup(event.target.checked),
+            }),
+            '允许在这个聊天里使用定时任务（allowGroup）'),
+          h('small', { style: styles.hint }, '只对群聊有意义；这是初始化时快照下来的值，全局开关之后不再影响它。')),
+        h('div', { key: 'scriptDir', style: styles.field },
+          h('span', { style: styles.label }, '脚本目录'),
+          h('small', { style: styles.hint }, row.hasOwnScriptDir
+            ? `独立目录：${row.scriptDir}${row.scriptDirMissing === true ? '（目录缺失，建议重建）' : ''}`
+            : '共享目录：聊天只能读引用，脚本由 operator 放置'),
+          h('div', { style: styles.row },
+            h('button', {
+              type: 'button',
+              style: styles.smallButton,
+              disabled: busy,
+              onClick: () => { void run({ action: 'save', enableScriptDir: true }) },
+            }, row.hasOwnScriptDir ? (row.scriptDirMissing === true ? '重建目录' : '重建 / 已启用') : '启用独立目录'),
+            row.hasOwnScriptDir
+              ? h('button', {
+                type: 'button',
+                style: styles.smallButton,
+                disabled: busy,
+                onClick: () => { void run({ action: 'save', enableScriptDir: false }) },
+              }, '恢复共享目录')
+              : null),
+          h('small', { style: styles.hint }, '启用后这个聊天可以直接往该目录写脚本，不再弹审批；里面的脚本会被无沙箱执行。')),
+        error === null ? null : h('p', { style: styles.warn }, `保存失败：${error}`),
+        h('div', { style: styles.row },
+          h('button', { type: 'submit', style: styles.button, disabled: busy }, busy ? '保存中…' : '保存'),
+          h('button', {
+            type: 'button',
+            style: styles.dangerButton,
+            disabled: busy,
+            onClick: () => { void run({ action: 'restore' }).then((done) => done && onChanged()) },
+          }, '恢复继承全局'),
+          h('small', { style: styles.hint }, '恢复继承全局会删除这条配置，脚本目录保留在磁盘上。')))
+    }
+
+    function TargetsDialog({ onClose }) {
+      const [state, setState] = React.useState({ status: 'loading', targets: [], error: null })
+      const [openKey, setOpenKey] = React.useState(null)
+
+      const refresh = async () => {
+        setState((current) => ({ ...current, status: 'loading', error: null }))
+        try {
+          setState({ status: 'ready', targets: await fetchTargets(), error: null })
+        } catch (error) {
+          setState({ status: 'error', targets: [], error: String(error?.message ?? error) })
+        }
+      }
+
+      React.useEffect(() => {
+        let alive = true
+        fetchTargets()
+          .then((targets) => { if (alive) setState({ status: 'ready', targets, error: null }) })
+          .catch((error) => { if (alive) setState({ status: 'error', targets: [], error: String(error?.message ?? error) }) })
+        return () => { alive = false }
+      }, [])
+
+      React.useEffect(() => {
+        const onKey = (event) => { if (event.key === 'Escape') onClose() }
+        document.addEventListener('keydown', onKey)
+        return () => document.removeEventListener('keydown', onKey)
+      }, [onClose])
+
+      return h('div', { style: styles.overlay, onClick: onClose },
+        h('div', {
+          style: styles.dialog,
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': '会话设置',
+          onClick: (event) => event.stopPropagation(),
+        },
+        h('div', { style: styles.dialogHead },
+          h('div', { style: styles.row },
+            h('h3', { style: styles.title }, '会话设置'),
+            h('button', {
+              type: 'button',
+              style: styles.smallButton,
+              disabled: state.status === 'loading',
+              onClick: refresh,
+            }, state.status === 'loading' ? '读取中…' : '刷新')),
+          h('button', { type: 'button', 'aria-label': '关闭', title: '关闭', style: styles.close, onClick: onClose }, '×')),
+        h('p', { style: styles.note }, '每个聊天一份设置，覆盖全局的 agent 任务会话默认值。保存后下一次任务运行生效；改工作目录或 preset 会重建该聊天的任务会话。首次配置需要在聊天里让助手调用 imcron_init。'),
+        state.status === 'error' ? h('p', { style: styles.warn }, `读取失败：${state.error}`) : null,
+        state.status === 'ready' && state.targets.length === 0
+          ? h('p', { style: styles.note }, '还没有任何聊天用过定时任务。')
+          : null,
+        ...state.targets.map((row) => h('section', { key: row.key, style: styles.targetGroup },
+          h('div', { style: styles.targetHead },
+            `${row.channel || '未知渠道'} · ${row.label}`,
+            h('span', { style: styles.badge }, row.initialized ? '独立配置' : '继承全局'),
+            h('span', { style: styles.hint }, ` · ${row.targetId} · ${row.jobCount} 个任务`)),
+          row.sourceInfo === null
+            ? null
+            : h('div', { style: styles.jobMeta }, sourceSummary(row.sourceInfo)),
+          row.initialized === false
+            ? h('p', { style: styles.note }, '这个聊天还没有独立配置：在它的聊天里让助手调用 imcron_init 之后才能在这里编辑。')
+            : openKey === row.key
+              ? h(TargetEditor, { row, onChanged: async () => { await refresh(); setOpenKey(null) } })
+              : h('div', { style: styles.row },
+                h('button', {
+                  type: 'button',
+                  style: styles.smallButton,
+                  onClick: () => setOpenKey(row.key),
+                }, '编辑设置'),
+                h('span', { style: styles.hint }, row.hasOwnScriptDir ? `脚本目录：${row.scriptDir}` : '脚本目录：共享'))))));
+    }
+
+    /** Page head: a button that opens the per-chat settings dialog. */
+    function TargetsAction({ subject }) {
+      const [open, setOpen] = React.useState(false)
+      if (subject?.pkg?.name !== PACKAGE_NAME) return null
+      return h(React.Fragment, null,
+        h('button', { type: 'button', style: styles.button, onClick: () => setOpen(true) }, '会话设置'),
+        open ? h(TargetsDialog, { onClose: () => setOpen(false) }) : null)
+    }
+
     /** Page head: a button that opens the job list. */
     function JobsAction({ subject }) {
       const [open, setOpen] = React.useState(false)
@@ -1264,6 +1560,11 @@ window.__ModuleLoader__.load({
           name: 'plugins.row.config',
           key: 'dsh-im-cron#im-cron-agent',
         }, AgentSettings))
+        ctx.slots.inject('plugins.detail.actions', () => ctx.slots.register({
+          name: 'plugins.detail.actions',
+          id: 'dsh-im-cron-targets',
+          order: 25,
+        }, TargetsAction))
         ctx.slots.inject('plugins.detail.actions', () => ctx.slots.register({
           name: 'plugins.detail.actions',
           id: 'dsh-im-cron-jobs',
@@ -1290,6 +1591,9 @@ window.__ModuleLoader__.load({
         formatRelative,
         formatDuration,
         describeActiveHours,
+        sourceSummary,
+        targetErrorText,
+        TARGET_FIELD_LABELS,
         optionStyle,
       }),
     }

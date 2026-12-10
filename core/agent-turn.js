@@ -15,6 +15,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import { getAgentSettings } from '../agent-settings.js'
+import { botChatUidOf, mergeSettings } from '../target-settings.js'
 import { diag } from '../diag.js'
 
 const MAX_TRACKED_TURNS = 8
@@ -149,6 +150,7 @@ function sameStructuralConfig(previous, next, { fallbackPreset = null, requested
  *   subscribe?: ((handler: (session: object, event: object) => void) => (() => void)) | null,
  *   cwd?: string, // explicit override; otherwise the plugin state directory
  *   pollMs?: number,
+ *   targetSettings?: object | null, // per-target overrides; null = global only
  * }} deps
  */
 export function createAgentTurn({
@@ -159,6 +161,7 @@ export function createAgentTurn({
   subscribe = null,
   cwd = null,
   pollMs = null,
+  targetSettings = null,
 } = {}) {
   // Services may be provided by plugins whose async `apply` finishes after ours,
   // so resolve them on use instead of capturing them at construction.
@@ -262,7 +265,7 @@ export function createAgentTurn({
    * `create` composes the preset and default route, `resolveAgent` hands back
    * the live Agent, and the configured model route is pinned on that Agent.
    */
-  async function createTaskSession(task, desired) {
+  async function createTaskSession(task, desired, settings) {
     const sc = controller()
     const request = { cwd: desired.cwd, ...(desired.agentPreset === undefined ? {} : { agentPreset: desired.agentPreset }) }
     diag('create-task-session:enter', { request, desired })
@@ -297,7 +300,7 @@ export function createAgentTurn({
       const applied = await applySelection(resolved.agent, selection)
       if (!applied.ok) return applied
     }
-    await applyPermissionPreset(resolved.agent)
+    await applyPermissionPreset(resolved.agent, settings)
     return {
       ok: true,
       agent: resolved.agent,
@@ -311,8 +314,7 @@ export function createAgentTurn({
     }
   }
 
-  async function applyPermissionPreset(agent) {
-    const settings = getAgentSettings()
+  async function applyPermissionPreset(agent, settings = getAgentSettings()) {
     const fromSettings = settings.permissionPreset
     const fromConfig = config.agent?.permissionPreset
     const service = permissionPresets()
@@ -449,7 +451,7 @@ export function createAgentTurn({
     return now().getTime() - createdAt > maxAgeDays * 86_400_000
   }
 
-  async function ensureAgent(task, desired, hasSettings = false) {
+  async function ensureAgent(task, desired, hasSettings = false, settings = getAgentSettings()) {
     diag('ensure-agent:enter', {
       frozenSessionId: task.sessionId ?? null,
       hasSettings,
@@ -464,7 +466,7 @@ export function createAgentTurn({
         ? hasSettings
         : !sameStructuralConfig(task.config, desired, {
           fallbackPreset: config.agent?.permissionPreset ?? null,
-          requestedPreset: getAgentSettings().agentPreset,
+          requestedPreset: settings.agentPreset,
         })) {
         diag('ensure-agent:decision', { decision: 'rebuild-config-changed' })
         logger?.info?.('[im-cron] 任务会话的 cwd / preset / 模型归属变更，下一次运行重建会话')
@@ -482,7 +484,7 @@ export function createAgentTurn({
             if (!applied.ok) return applied
           }
           // A reused session keeps whatever it had; re-pin so a changed preset applies.
-          await applyPermissionPreset(resolved.agent)
+          await applyPermissionPreset(resolved.agent, settings)
           return resolved
         }
         if (resolved.code === 'session/writer-held') {
@@ -496,7 +498,7 @@ export function createAgentTurn({
     }
     if (!hasController()) return { ok: false, result: failure('session-create-unavailable') }
     diag('ensure-agent:decision', { decision: 'create' })
-    return createTaskSession(task, desired)
+    return createTaskSession(task, desired, settings)
   }
 
   // ---- turn attribution --------------------------------------------------
@@ -620,9 +622,19 @@ export function createAgentTurn({
     }
   }
 
+  /**
+   * The settings in force for one job: the target's own values over the global
+   * row. A job without a target (CLI, hand-written state) uses the global row,
+   * which is exactly the pre-feature behaviour.
+   */
+  function settingsFor(target = undefined) {
+    const key = target === undefined || target === null ? null : botChatUidOf(target)
+    const entry = targetSettings === null || key === null ? undefined : targetSettings.get(key)
+    return mergeSettings(getAgentSettings(), entry)
+  }
+
   /** Current settings resolved over whatever the job already froze. */
-  function desiredConfig(task) {
-    const settings = getAgentSettings()
+  function desiredConfig(task, settings = getAgentSettings()) {
     const desired = {
       cwd: settings.cwd ?? task.cwd,
       agentPreset: settings.agentPreset ?? task.agentPreset,
@@ -636,8 +648,7 @@ export function createAgentTurn({
   }
 
   /** Whether the operator configured any task-session setting at all. */
-  function settingsConfigured() {
-    const settings = getAgentSettings()
+  function settingsConfigured(settings = getAgentSettings()) {
     return ['cwd', 'agentPreset', 'provider', 'model', 'reasoningEffort', 'permissionPreset']
       .some((field) => settings[field] !== undefined)
   }
@@ -670,7 +681,8 @@ export function createAgentTurn({
       ? Math.max(timeoutMs, Math.round(Number(graceSeconds) * 1000))
       : timeoutMs * 2
     const task = taskFrom(job)
-    const desired = desiredConfig(task)
+    const settings = settingsFor(job?.target)
+    const desired = desiredConfig(task, settings)
 
     const release = await acquireSlot()
     if (release === null) {
@@ -678,7 +690,7 @@ export function createAgentTurn({
     }
 
     try {
-      const ensured = await ensureAgent(task, desired, settingsConfigured())
+      const ensured = await ensureAgent(task, desired, settingsConfigured(settings), settings)
       if (!ensured.ok) return ensured.result ?? failure('agent-unavailable')
       const agent = ensured.agent
       const sessionId = ensured.sessionId

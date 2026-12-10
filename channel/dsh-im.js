@@ -12,14 +12,46 @@
  */
 import { createHash } from 'node:crypto'
 import { SUPPORTED_CHANNELS } from '../config.js'
+import { deliveryOutcome } from './contract.js'
 
 export const REQUIRED_METHODS = Object.freeze(['send', 'describeConversation', 'createTarget', 'listTargets'])
 const TARGET_ID_PATTERN = /^[A-Za-z0-9._:@-]{1,128}$/
 const TEXT_FORMAT = 'markdown'
 
-/** Delivery codes that mean "try again later", never "this job is broken". */
-export const PENDING_CODES = new Set(['bot-not-connected', 'cancelled', 'provider-unavailable'])
-export const REBIND_CODES = new Set(['unknown-bot', 'unknown-target'])
+/** dsh-im codes that mean "try again later", never "this job is broken". */
+const TRANSIENT_CODES = new Set(['bot-not-connected', 'cancelled', 'provider-unavailable'])
+/** The chat or the saved target is gone: the job can only be repaired in the chat. */
+const REBIND_CODES = new Set(['unknown-bot', 'unknown-target'])
+
+/**
+ * Translate one dsh-im delivery error into the backend-neutral vocabulary.
+ *
+ * `delivery-failed` covers a refused markdown payload; dsh-im's own rich-text
+ * fallback means the outcome may be "sent, unknown", so the plugin retries it
+ * once as plain text and never again. Everything unrecognised is permanent.
+ * @param {string} code - dsh-im's `DELIVERY_ERROR_CODES` value
+ */
+function outcomeFor(code) {
+  if (TRANSIENT_CODES.has(code)) return deliveryOutcome('pending', 'transient', code)
+  if (code === 'channel-unavailable') return deliveryOutcome('pending', 'transient', code)
+  if (REBIND_CODES.has(code)) return deliveryOutcome('failed', 'target-invalid', code)
+  if (code === 'delivery-failed') return deliveryOutcome('failed', 'format', code)
+  return deliveryOutcome('failed', 'permanent', code)
+}
+
+/**
+ * The plugin's identity for "this bot in this chat". dsh-im target ids are a
+ * per-bot namespace, so the bot is part of the key even though `cron-*` ids
+ * already hash it in.
+ * @param {{botId?: string, targetId?: string} | null | undefined} target
+ * @returns {string | null}
+ */
+export function botChatUidOf(target) {
+  const botId = typeof target?.botId === 'string' ? target.botId : ''
+  const targetId = typeof target?.targetId === 'string' ? target.targetId : ''
+  if (botId === '' || targetId === '') return null
+  return `${botId}:${targetId}`
+}
 
 /**
  * Soft-probe the channel service on `ctx`.
@@ -152,21 +184,20 @@ export function routeForConversation(described, { allowChannels = SUPPORTED_CHAN
 export function createDshImChannel(service, { logger = null, format = TEXT_FORMAT } = {}) {
   /**
    * Send one text to a job's frozen target.
-   * @returns {Promise<{ status: 'sent'|'failed'|'pending', error?: string }>}
+   * @returns {Promise<import('./contract.js').DeliveryOutcome>}
    */
   async function send(job, text, options = {}) {
     const target = job?.target
     if (target === null || target === undefined || typeof target.botId !== 'string' || typeof target.targetId !== 'string') {
-      return { status: 'failed', error: 'no-target' }
+      return deliveryOutcome('failed', 'permanent', 'no-target')
     }
     try {
       await service.send(target.botId, target.targetId, text, { format: options.format ?? format })
       return { status: 'sent' }
     } catch (error) {
       const code = typeof error?.code === 'string' && error.code !== '' ? error.code : 'delivery-failed'
-      const status = PENDING_CODES.has(code) ? 'pending' : 'failed'
       logger?.warn?.(`[im-cron] 投递失败（${code}）target=${target.botId}/${target.targetId}`)
-      return { status, error: code }
+      return outcomeFor(code)
     }
   }
 
@@ -237,16 +268,26 @@ export function createDshImChannel(service, { logger = null, format = TEXT_FORMA
     }
     const match = listed.find((target) => target?.kind === located.kind && sameRoute(target.route, located.route))
     if (match !== undefined) {
-      return { botId: located.botId, targetId: match.targetId, channel: located.channel, chatType: located.chatType }
+      return {
+        botId: located.botId,
+        targetId: match.targetId,
+        channel: located.channel,
+        chatType: located.chatType,
+        botChatUid: botChatUidOf({ botId: located.botId, targetId: match.targetId }),
+      }
     }
     // The target may have been deleted (unknown-target -> needs-rebind). Jobs
     // created from a chat use this deterministic id, so returning it keeps them
     // visible and manageable instead of unreachable forever.
+    const canonical = targetIdFor({
+      botId: located.botId, channel: located.channel, kind: located.kind, address: located.address,
+    })
     return {
       botId: located.botId,
-      targetId: targetIdFor({ botId: located.botId, channel: located.channel, kind: located.kind, address: located.address }),
+      targetId: canonical,
       channel: located.channel,
       chatType: located.chatType,
+      botChatUid: botChatUidOf({ botId: located.botId, targetId: canonical }),
     }
   }
 
@@ -264,7 +305,7 @@ export function createDshImChannel(service, { logger = null, format = TEXT_FORMA
     const listed = await listTargetsOf(botId)
     const existing = listed.find((target) => target?.kind === kind && sameRoute(target.route, route))
     if (existing !== undefined) {
-      return { botId, targetId: existing.targetId, channel, chatType }
+      return { botId, targetId: existing.targetId, channel, chatType, botChatUid: botChatUidOf({ botId, targetId: existing.targetId }) }
     }
 
     const targetId = targetIdFor({ botId, channel, kind, address })
@@ -279,9 +320,9 @@ export function createDshImChannel(service, { logger = null, format = TEXT_FORMA
       const adopted = raced.find((target) => target?.kind === kind && sameRoute(target.route, route))
         ?? raced.find((target) => target?.targetId === targetId)
       if (adopted === undefined) throw error
-      return { botId, targetId: adopted.targetId, channel, chatType }
+      return { botId, targetId: adopted.targetId, channel, chatType, botChatUid: botChatUidOf({ botId, targetId: adopted.targetId }) }
     }
-    return { botId, targetId, channel, chatType }
+    return { botId, targetId, channel, chatType, botChatUid: botChatUidOf({ botId, targetId }) }
   }
 
   return { send, resolveTarget, describeTarget, describeConversation, describeConversationSync }

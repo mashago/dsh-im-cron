@@ -788,3 +788,36 @@ test('agent: text followed by a tool call and no final text yields no answer', a
   assert.equal(result.ok, true)
   assert.equal(result.text, '')
 })
+
+const TARGET = { botId: 'bot-1', targetId: 'cron-aaaaaaaaaaaa', channel: 'qq' }
+
+test('agent: a target override wins over the global row', async () => {
+  const harness = createHarness()
+  setAgentSettings({ cwd: '/global' })
+  const runtime = harness.runtime({
+    targetSettings: { get: (key) => (key === 'bot-1:cron-aaaaaaaaaaaa' ? { cwd: '/own' } : undefined) },
+  })
+  const result = await runtime.runTurn(job({ target: TARGET }), { prompt: 'one' })
+  assert.equal(result.ok, true)
+  assert.equal(harness.created[0].cwd, '/own')
+})
+
+test('agent: no entry for the target keeps the global cwd (pre-feature behaviour)', async () => {
+  const harness = createHarness()
+  setAgentSettings({ cwd: '/global' })
+  const runtime = harness.runtime({ targetSettings: { get: () => undefined } })
+  const result = await runtime.runTurn(job({ target: TARGET }), { prompt: 'one' })
+  assert.equal(result.ok, true)
+  assert.equal(harness.created[0].cwd, '/global')
+})
+
+test('agent: a target permission preset wins over the global row', async () => {
+  const harness = createHarness({ permissionNames: ['workspace-write', 'danger-full-access'] })
+  setAgentSettings({ permissionPreset: 'workspace-write' })
+  const runtime = harness.runtime({
+    targetSettings: { get: () => ({ permissionPreset: 'danger-full-access' }) },
+  })
+  const result = await runtime.runTurn(job({ target: TARGET }), { prompt: 'one' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(harness.presetCalls.map((call) => call.name), ['danger-full-access'])
+})

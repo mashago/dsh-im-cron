@@ -152,13 +152,14 @@ Script payloads need the script placed in the [script directory](#script-payload
 
 ## Tools
 
-Nine tools, all registered on the global row `im-cron-tools` and visible to any agent.
+Ten tools, all registered on the global row `im-cron-tools` and visible to any agent.
 
 | Tool | Purpose | Key arguments |
 |---|---|---|
 | `imcron_remind` | send a fixed text on schedule | `text`, `at`/`cron`/`every`, `timezone?`, `maxRuns?` |
 | `imcron_run` | spawn a script on schedule | `script`, `timeoutSeconds?`, schedule, `notify?`, `maxRuns?` |
 | `imcron_ask` | run one turn on schedule | `prompt`, schedule, `notify?` (`always`/`never`), `timeoutSeconds?`, `maxRuns?` |
+| `imcron_init` | give this chat its own snapshot of the settings above (edited in the Plugins page, never from the chat) | — |
 | `imcron_list` | this chat's tasks, next run, last result | — |
 | `imcron_update` | change schedule / text / `notify` / `maxRuns` | `id` + the fields above |
 | `imcron_remove` | delete a task (**not** the delivery target) | `id` |
@@ -306,7 +307,7 @@ chmod +x ~/.dsh/im-cron/workspace/stock-report.sh
 
 A script must:
 
-1. live inside `scriptDir` (relative or absolute; **it must still resolve inside after resolution**)
+1. live inside an allowed script directory — the shared `scriptDir` or, when the chat has one, its own `<scriptDir>/<targetId>` (relative or absolute; **it must still resolve inside after resolution**)
 2. be a regular file
 3. be directly executable: on POSIX the execute bit and a shebang; on Windows a native `.exe`/`.com` (batch/shell scripts need an exe wrapper)
 
@@ -409,6 +410,26 @@ Equivalent YAML:
 ```
 
 Or use **Web → Plugins → dsh-im-cron → 配置任务会话**. Provider, model and reasoning effort are picked from the Host's model catalog (`session/modelCatalog`): one list grouped by provider, and an effort list that only offers the levels the chosen model supports. Both keep a "follow deployment / model default" option, and if the catalog cannot be read the form falls back to plain text fields. It takes effect on the next agent run (the fields are Loader-volatile and `agent-turn.js` re-reads them). Model, reasoning-effort and permission changes apply to the live task session; only `cwd`, `agentPreset`, or clearing a model pin rebuild that session. A task's model pin never changes the deployment default model. The same dialog has the group-chat switch. Notify / script payloads are unaffected.
+
+### Per-chat settings
+
+The Plugins page has a third action, **会话设置**, that edits one chat's own copy of the task-session settings (working directory, agent preset, model, reasoning effort, permission preset, group switch) and its own script directory.
+
+- `imcron_init`, called from the chat, creates that copy as a **snapshot of the current global defaults**. From then on the target no longer follows the global row.
+- Editing is **page-only**: the chat cannot change the copy, and the tool never promises it can.
+- A target with no entry keeps using the global row, exactly like previous versions.
+- The page lists the union of targets that have a job and targets that have an entry. A target without an entry is read-only there.
+- `allowGroup` is copied as well, so the global switch is a default and **not a master kill switch**: once a group is initialised, only that group's own switch decides.
+- Changes apply on the next run. Changing `cwd` or `agentPreset` rebuilds that chat's task sessions once.
+
+Script directories are per chat too:
+
+| | Where | Who can write |
+|---|---|---|
+| shared | `scriptDir` (default `<stateDir>/workspace`) | operator only |
+| per chat | `<scriptDir>/<targetId>` | operator **and** that chat's session |
+
+Enabling a per-chat directory creates it with a `.imcron-target.json` marker and registers the chat's session as a writable root for that subtree, so writing scripts there stops asking for approval. The shared directory grants nothing. `imcron_run` accepts scripts from both, preferring the chat's own file, and freezes the directory that validated the script into the job. Note that `command` payloads run **without a sandbox**: letting a chat write a script directory means its inbound messages can reach unsandboxed execution.
 
 ### Jobs page
 
@@ -520,6 +541,24 @@ At startup it checks `contractVersion >= 1`; if a method is missing, only delive
 **When upgrading dsh-im, check two things**: whether `contractVersion` changed and whether the `send` argument shape changed. The adapter lives in `channel/dsh-im.js`.
 
 > You can hand-write the two rows in the profile instead of installing the bundle; see `examples/config.yml`.
+
+### Backends
+
+The plugin talks to one **chat backend**, selected by `channel` (which is also the Cordis service id it probes). `channel/index.js` holds the registry; `channel/contract.js` documents the shape a backend must implement. Adding a backend means one module plus one registry entry — scheduling, retries, state, script directories and agent sessions stay untouched.
+
+A backend returns `botChatUid`, the stable identity of "this bot in this chat" (it must survive `/new`). Per-chat settings are keyed on it, so shared code never composes an id itself.
+
+Delivery errors are normalized before they leave the adapter:
+
+| Outcome | Meaning |
+|---|---|
+| `sent` | delivered |
+| `transient` | retry later (bot offline, provider down, cancelled) |
+| `format` | rich text refused; retried once as plain text |
+| `target-invalid` | the chat or target is gone; the job needs a rebind |
+| `permanent` | do not retry |
+
+`core/job.js` only knows these five; dsh-im's own error codes never reach it.
 
 ## Security model
 

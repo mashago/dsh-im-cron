@@ -36,6 +36,7 @@
     "tools.js",
     "client.js",
     "agent-settings.js",
+    "target-settings.js",
     "config.js",
     "diag.js",
     "core",
@@ -46,6 +47,7 @@
     "README.zh-CN.md",
     "examples",
     "jobs-view.js",
+    "targets-view.js",
     "http-api.js",
     "assets"
   ],

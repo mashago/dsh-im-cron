@@ -1,8 +1,18 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { withoutExecutionState } from '../core/scheduler.js'
 import { applyJobAction, collectJobs } from '../jobs-view.js'
-import { JOBS_ACTION_PATH, JOBS_PATH, createJobsHandlers, installJobsRoutes } from '../http-api.js'
+import {
+  JOBS_ACTION_PATH,
+  JOBS_PATH,
+  TARGETS_PATH,
+  TARGET_ACTION_PATH,
+  createJobsHandlers,
+  installJobsRoutes,
+} from '../http-api.js'
 
 const MINUTE = { kind: 'every', unit: 'minute', count: 10, timezone: 'Asia/Shanghai' }
 
@@ -18,6 +28,30 @@ function job(overrides = {}) {
     createdAt: '2026-11-27T09:00:00.000Z',
     lastFiredFor: '2026-11-27T10:00:00.000Z',
     ...overrides,
+  }
+}
+
+function makeTargetSettings(entries = []) {
+  const map = new Map(entries.map((entry) => [`${entry.botId}:${entry.targetId}`, entry]))
+  return {
+    list: () => [...map.values()],
+    get: (key) => map.get(key),
+    async upsert(target, patch) {
+      const key = `${target.botId}:${target.targetId}`
+      const stamp = '2026-11-27T10:30:00.000Z'
+      const entry = {
+        ...(map.get(key) ?? { createdAt: stamp }),
+        ...patch,
+        botId: target.botId,
+        targetId: target.targetId,
+        updatedAt: stamp,
+      }
+      map.set(key, entry)
+      return entry
+    },
+    async remove(key) {
+      return map.delete(key)
+    },
   }
 }
 
@@ -45,7 +79,9 @@ function makeService(jobs, runs = []) {
       },
     },
     store: { readRuns: async () => runs },
-    config: { timezone: 'Asia/Shanghai' },
+    config: { timezone: 'Asia/Shanghai', scriptDir: '/tmp/imcron-scripts' },
+    targetSettings: makeTargetSettings(),
+    isGroupAllowed: () => false,
   }
 }
 
@@ -245,7 +281,7 @@ test('jobs api: routes admit through connection and are disposable', async () =>
   }
   const dispose = installJobsRoutes({ ctx, service })
 
-  assert.deepEqual(webServer.routes.map((route) => route.path), [JOBS_PATH, JOBS_ACTION_PATH])
+  assert.deepEqual(webServer.routes.map((route) => route.path), [JOBS_PATH, JOBS_ACTION_PATH, TARGETS_PATH, TARGET_ACTION_PATH])
 
   const listRoute = webServer.routes[0]
   const actionRoute = webServer.routes[1]
@@ -301,7 +337,7 @@ test('jobs api: routes wait for a Web server provided later', () => {
   assert.equal(webServer.routes.length, 0)
 
   parked.callback({ webServer, effect: (factory) => factory() })
-  assert.deepEqual(webServer.routes.map((route) => route.path), [JOBS_PATH, JOBS_ACTION_PATH])
+  assert.deepEqual(webServer.routes.map((route) => route.path), [JOBS_PATH, JOBS_ACTION_PATH, TARGETS_PATH, TARGET_ACTION_PATH])
 
   dispose()
   assert.equal(webServer.routes.length, 0)
@@ -330,4 +366,90 @@ test('jobs api: authorization is available without a body', () => {
   assert.deepEqual(handlers.authorize(request), { status: 403, body: { ok: false, code: 'forbidden' } })
   const owner = createJobsHandlers(makeService([job()]), { admit: admitOwner })
   assert.equal(owner.authorize(request), null)
+})
+
+test('targets api: the list is the union of job targets and saved entries', async () => {
+  const service = makeService([job()])
+  service.targetSettings = makeTargetSettings([
+    { botId: 'bot-1', targetId: 'cron-b', channel: 'qq', label: '只有配置', allowGroup: null, scriptDir: '' },
+  ])
+  const handlers = createJobsHandlers(service, { admit: admitOwner, now: () => new Date('2026-11-27T10:20:00.000Z') })
+  const listed = await handlers.targets(request)
+  assert.equal(listed.status, 200)
+  const byKey = new Map(listed.body.targets.map((row) => [row.key, row]))
+
+  const fromJob = byKey.get('bot-1:cron-a')
+  assert.equal(fromJob.initialized, false)
+  // `job.target.label` is the job name; it is only the fallback.
+  assert.equal(fromJob.label, '早报群')
+  assert.equal(fromJob.jobCount, 1)
+
+  const fromEntry = byKey.get('bot-1:cron-b')
+  assert.equal(fromEntry.initialized, true)
+  assert.equal(fromEntry.label, '只有配置')
+  assert.equal(fromEntry.jobCount, 0)
+})
+
+test('targets api: save merges, restore removes, unknown settings are rejected', async () => {
+  const service = makeService([job()])
+  const handlers = createJobsHandlers(service, { admit: admitOwner })
+
+  const saved = await handlers.targetAction(request, {
+    botId: 'bot-1', targetId: 'cron-a', channel: 'qq', label: '新名字', settings: { cwd: '/srv/x', model: '' },
+  })
+  assert.equal(saved.status, 200)
+  assert.equal(service.targetSettings.get('bot-1:cron-a').cwd, '/srv/x')
+  assert.equal(service.targetSettings.get('bot-1:cron-a').label, '新名字')
+
+  const partial = await handlers.targetAction(request, {
+    botId: 'bot-1', targetId: 'cron-a', settings: { provider: 'deepseek-account' },
+  })
+  assert.equal(partial.status, 200)
+  assert.equal(service.targetSettings.get('bot-1:cron-a').cwd, '/srv/x')
+
+  const rejected = await handlers.targetAction(request, {
+    botId: 'bot-1', targetId: 'cron-a', settings: { nonsense: 'x' },
+  })
+  assert.equal(rejected.status, 400)
+  assert.equal(rejected.body.code, 'unknown-setting')
+
+  const restored = await handlers.targetAction(request, { action: 'restore', botId: 'bot-1', targetId: 'cron-a' })
+  assert.equal(restored.status, 200)
+  assert.equal(service.targetSettings.get('bot-1:cron-a'), undefined)
+})
+
+test('targets api: enabling a script directory creates it and writes the marker', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'imcron-targets-api-'))
+  const service = makeService([job()])
+  service.config.scriptDir = dir
+  const handlers = createJobsHandlers(service, { admit: admitOwner })
+
+  const saved = await handlers.targetAction(request, {
+    botId: 'bot-1', targetId: 'cron-a', channel: 'qq', enableScriptDir: true,
+  })
+  assert.equal(saved.status, 200)
+  const expected = join(dir, 'cron-a')
+  assert.equal(service.targetSettings.get('bot-1:cron-a').scriptDir, expected)
+  const marker = JSON.parse(await readFile(join(expected, '.imcron-target.json'), 'utf8'))
+  assert.equal(marker.targetId, 'cron-a')
+
+  const cleared = await handlers.targetAction(request, {
+    botId: 'bot-1', targetId: 'cron-a', enableScriptDir: false,
+  })
+  assert.equal(cleared.status, 200)
+  assert.equal(service.targetSettings.get('bot-1:cron-a').scriptDir, '')
+})
+
+test('targets api: the targets routes stay owner-only', async () => {
+  const webServer = fakeWebServer()
+  const service = makeService([job()])
+  const ctx = {
+    get: (name) => (name === 'webServer' ? webServer : name === 'connection' ? fakeConnection(admitGuest) : undefined),
+  }
+  const dispose = installJobsRoutes({ ctx, service })
+  const targetsRoute = webServer.routes.find((route) => route.path === TARGETS_PATH)
+  const actionRoute = webServer.routes.find((route) => route.path === TARGET_ACTION_PATH)
+  assert.equal((await call(targetsRoute)).status, 403)
+  assert.equal((await call(actionRoute, { method: 'POST', body: { botId: 'bot-1', targetId: 'cron-a' } })).status, 403)
+  dispose()
 })

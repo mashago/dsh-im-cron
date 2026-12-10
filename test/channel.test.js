@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createDshImChannel, probeDshIm, routeForConversation } from '../channel/dsh-im.js'
+import { backendFor } from '../channel/index.js'
+import { deliveryOutcome } from '../channel/contract.js'
+import { createLazyChannel } from '../index.js'
 import { SUPPORTED_CHANNELS } from '../config.js'
 
 function fakeService(overrides = {}) {
@@ -224,17 +227,17 @@ test('send: success, pending and terminal codes are mapped', async () => {
   const offline = createDshImChannel(fakeService({
     async send() { const error = new Error('offline'); error.code = 'bot-not-connected'; throw error },
   }).service)
-  assert.deepEqual(await offline.send(job, 'hi'), { status: 'pending', error: 'bot-not-connected' })
+  assert.deepEqual(await offline.send(job, 'hi'), { status: 'pending', code: 'transient', detail: 'bot-not-connected' })
 
   const unknown = createDshImChannel(fakeService({
     async send() { const error = new Error('gone'); error.code = 'unknown-target'; throw error },
   }).service)
-  assert.deepEqual(await unknown.send(job, 'hi'), { status: 'failed', error: 'unknown-target' })
+  assert.deepEqual(await unknown.send(job, 'hi'), { status: 'failed', code: 'target-invalid', detail: 'unknown-target' })
 })
 
 test('send: a job without a frozen target is skipped, never thrown', async () => {
   const channel = createDshImChannel(fakeService().service)
-  assert.deepEqual(await channel.send({}, 'hi'), { status: 'failed', error: 'no-target' })
+  assert.deepEqual(await channel.send({}, 'hi'), { status: 'failed', code: 'permanent', detail: 'no-target' })
 })
 
 test('channel: the synchronous conversation lookup is exposed when supported', async () => {
@@ -271,4 +274,48 @@ test('channel: the { targets } wrapper shape is accepted too', async () => {
   const channel = createDshImChannel(service)
   const target = await channel.resolveTarget('session-1')
   assert.equal(target.targetId, 'cron-wrapped')
+})
+
+test('channel: every target carries the plugin-wide botChatUid', async () => {
+  const channel = createDshImChannel(fakeService().service)
+  const resolved = await channel.resolveTarget('session-1', { jobName: '日报' })
+  assert.equal(resolved.botChatUid, `bot-1:${resolved.targetId}`)
+  const described = await channel.describeTarget('session-1')
+  assert.equal(described.botChatUid, resolved.botChatUid)
+})
+
+test('channel: a refused markdown payload becomes a format outcome', async () => {
+  const channel = createDshImChannel(fakeService({
+    async send() { const error = new Error('refused'); error.code = 'delivery-failed'; throw error },
+  }).service)
+  assert.deepEqual(await channel.send({ target: { botId: 'bot-1', targetId: 'cron-1' } }, 'hi'), {
+    status: 'failed', code: 'format', detail: 'delivery-failed',
+  })
+})
+
+test('contract: delivery outcomes stay inside the normalized vocabulary', () => {
+  assert.deepEqual(deliveryOutcome('sent'), { status: 'sent' })
+  assert.deepEqual(deliveryOutcome('pending', 'transient'), { status: 'pending', code: 'transient' })
+  assert.deepEqual(deliveryOutcome('failed', 'target-invalid', 'unknown-target'), {
+    status: 'failed', code: 'target-invalid', detail: 'unknown-target',
+  })
+  // A backend that invents a code must not make job.js retry forever.
+  assert.deepEqual(deliveryOutcome('failed', 'made-up'), { status: 'failed', code: 'permanent' })
+  assert.deepEqual(deliveryOutcome('weird'), { status: 'failed', code: 'permanent' })
+})
+
+test('backend registry: the shipped backend is reachable and unknown ones are refused', () => {
+  assert.equal(typeof backendFor('dshIm').create, 'function')
+  assert.equal(backendFor('nope'), null)
+  assert.equal(backendFor(''), null)
+  assert.equal(backendFor(undefined), null)
+})
+
+test('lazy channel: an unknown backend degrades to a transient delivery', async () => {
+  const channel = createLazyChannel({ get: () => undefined }, { channel: 'nope' }, null)
+  assert.equal(channel.available, false)
+  assert.match(channel.reason, /^unknown-backend:nope$/u)
+  assert.deepEqual(await channel.send({ target: {} }, 'hi'), {
+    status: 'pending', code: 'transient', detail: 'channel-unavailable',
+  })
 })
