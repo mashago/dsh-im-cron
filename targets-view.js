@@ -198,7 +198,10 @@ export async function applyTargetAction(service, body = {}) {
       if (typeof base !== 'string' || base === '') return { ok: false, code: 'script-dir-unavailable' }
       const dir = join(base, dirNameFor(target))
       try {
-        await ensureScriptDir(dir, target, { label: textOf(patch.label ?? body.label) })
+        // The marker is for humans reading the directory; keep the saved label
+        // when the enable action itself did not carry one.
+        const markerLabel = textOf(patch.label ?? body.label ?? service.targetSettings.get(key)?.label)
+        await ensureScriptDir(dir, target, { label: markerLabel })
       } catch (error) {
         return { ok: false, code: error?.code ?? 'script-dir-failed', detail: String(error?.message ?? error) }
       }
