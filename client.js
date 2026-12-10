@@ -1311,19 +1311,22 @@ window.__ModuleLoader__.load({
       return `留空 = 继承全局：${typeof value === 'string' && value !== '' ? value : '（未设置）'}`
     }
 
-    /** Editor for one initialised target. */
+    /** Editor for one initialised target. Opens in its own window. */
     function TargetEditor({ row, onChanged }) {
       const [draft, setDraft] = React.useState(() => ({ ...row.settings, label: row.label }))
       const [allowGroup, setAllowGroup] = React.useState(row.settings.allowGroup === true)
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState(null)
+      const [notice, setNotice] = React.useState('')
       const catalogState = useModelCatalog()
       const permissionState = usePermissionCatalog()
 
+      // Only switching to another target resets the form: saving, and toggling
+      // the script directory, must leave whatever the user is typing alone.
       React.useEffect(() => {
         setDraft({ ...row.settings, label: row.label })
         setAllowGroup(row.settings.allowGroup === true)
-      }, [row.key, row.updatedAt])
+      }, [row.key])
 
       const effective = row.effective ?? {}
       const catalogReady = catalogState.status === 'ready' && catalogState.value !== null
@@ -1336,14 +1339,15 @@ window.__ModuleLoader__.load({
           : modelSet ? `（未选提供方）/${draft.model}`
             : '跟随全局 / 部署默认'
 
-      const run = async (body) => {
+      const run = async (body, message) => {
         setBusy(true)
         setError(null)
+        setNotice('')
         try {
-          await runTargetAction({
-            botId: row.botId, targetId: row.targetId, channel: row.channel, botChatUid: row.botChatUid, ...body,
-          })
+          await runTargetAction({ botId: row.botId, targetId: row.targetId, channel: row.channel, botChatUid: row.botChatUid, ...body })
+          // Refresh the list underneath but keep this window open.
           await onChanged()
+          setNotice(message)
           return true
         } catch (failure) {
           setError(String(failure?.message ?? failure))
@@ -1357,10 +1361,10 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         const settings = {}
         for (const name of Object.keys(TARGET_FIELD_LABELS)) settings[name] = String(draft[name] ?? '').trim()
-        await run({ action: 'save', label: String(draft.label ?? ''), allowGroup, settings })
+        await run({ action: 'save', label: String(draft.label ?? ''), allowGroup, settings }, '已保存，下一次任务运行生效')
       }
 
-      const textField = (name) => h('label', { key: name, style: styles.field },
+      const textField = (name, hint) => h('label', { key: name, style: styles.field },
         h('span', { style: styles.label }, TARGET_FIELD_LABELS[name]),
         h('input', {
           value: draft[name] ?? '',
@@ -1368,7 +1372,8 @@ window.__ModuleLoader__.load({
           placeholder: inheritedHint(effective, name),
           style: styles.input,
           onChange: (event) => setDraft({ ...draft, [name]: event.target.value }),
-        }))
+        }),
+        hint === undefined ? null : h('small', { style: styles.hint }, hint))
 
       return h('form', { onSubmit: submit, style: styles.form },
         h('label', { style: styles.field },
@@ -1380,8 +1385,8 @@ window.__ModuleLoader__.load({
             onChange: (event) => setDraft({ ...draft, label: event.target.value }),
           }),
           h('small', { style: styles.hint }, '列表里显示的名字，留空则回退到自动生成的规则。')),
-        textField('cwd'),
-        textField('agentPreset'),
+        textField('cwd', '影响这个聊天的 agent 任务：下一次运行会重建任务会话（上下文丢失，session 变新）；提醒和脚本任务不受影响。'),
+        textField('agentPreset', '留空 = 跟随全局。改动同样会让下一次运行重建任务会话。'),
         catalogReady
           ? h('div', { key: 'model', style: styles.field },
             h('span', { style: styles.label }, '模型'),
@@ -1434,39 +1439,46 @@ window.__ModuleLoader__.load({
               type: 'button',
               style: styles.smallButton,
               disabled: busy,
-              onClick: () => { void run({ action: 'save', enableScriptDir: true }) },
+              onClick: () => { void run({ action: 'save', enableScriptDir: true }, '已启用独立脚本目录') },
             }, row.hasOwnScriptDir ? (row.scriptDirMissing === true ? '重建目录' : '重建 / 已启用') : '启用独立目录'),
             row.hasOwnScriptDir
               ? h('button', {
                 type: 'button',
                 style: styles.smallButton,
                 disabled: busy,
-                onClick: () => { void run({ action: 'save', enableScriptDir: false }) },
+                onClick: () => { void run({ action: 'save', enableScriptDir: false }, '已恢复共享脚本目录') },
               }, '恢复共享目录')
               : null),
           h('small', { style: styles.hint }, '启用后这个聊天可以直接往该目录写脚本，不再弹审批；里面的脚本会被无沙箱执行。')),
         error === null ? null : h('p', { style: styles.warn }, `保存失败：${error}`),
+        notice === '' ? null : h('p', { style: styles.hint }, notice),
         h('div', { style: styles.row },
           h('button', { type: 'submit', style: styles.button, disabled: busy }, busy ? '保存中…' : '保存'),
           h('button', {
             type: 'button',
             style: styles.dangerButton,
             disabled: busy,
-            onClick: () => { void run({ action: 'restore' }).then((done) => done && onChanged()) },
+            onClick: () => { void run({ action: 'restore' }, '') },
           }, '恢复继承全局'),
-          h('small', { style: styles.hint }, '恢复继承全局会删除这条配置，脚本目录保留在磁盘上。')))
+          h('small', { style: styles.hint }, '恢复继承全局会删除这条配置并关闭本窗口，脚本目录保留在磁盘上。')))
     }
 
     function TargetsDialog({ onClose }) {
       const [state, setState] = React.useState({ status: 'loading', targets: [], error: null })
-      const [openKey, setOpenKey] = React.useState(null)
+      const [refreshing, setRefreshing] = React.useState(false)
+      const [editingKey, setEditingKey] = React.useState(null)
 
       const refresh = async () => {
-        setState((current) => ({ ...current, status: 'loading', error: null }))
+        setRefreshing(true)
         try {
-          setState({ status: 'ready', targets: await fetchTargets(), error: null })
+          const targets = await fetchTargets()
+          setState({ status: 'ready', targets, error: null })
+          return targets
         } catch (error) {
           setState({ status: 'error', targets: [], error: String(error?.message ?? error) })
+          return []
+        } finally {
+          setRefreshing(false)
         }
       }
 
@@ -1478,54 +1490,90 @@ window.__ModuleLoader__.load({
         return () => { alive = false }
       }, [])
 
+      // Escape closes the inner window first, then the list.
       React.useEffect(() => {
-        const onKey = (event) => { if (event.key === 'Escape') onClose() }
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return
+          if (editingKey !== null) {
+            setEditingKey(null)
+            return
+          }
+          onClose()
+        }
         document.addEventListener('keydown', onKey)
         return () => document.removeEventListener('keydown', onKey)
-      }, [onClose])
+      }, [editingKey, onClose])
 
-      return h('div', { style: styles.overlay, onClick: onClose },
-        h('div', {
-          style: styles.dialog,
-          role: 'dialog',
-          'aria-modal': 'true',
-          'aria-label': '会话设置',
-          onClick: (event) => event.stopPropagation(),
-        },
-        h('div', { style: styles.dialogHead },
-          h('div', { style: styles.row },
-            h('h3', { style: styles.title }, '会话设置'),
-            h('button', {
-              type: 'button',
-              style: styles.smallButton,
-              disabled: state.status === 'loading',
-              onClick: refresh,
-            }, state.status === 'loading' ? '读取中…' : '刷新')),
-          h('button', { type: 'button', 'aria-label': '关闭', title: '关闭', style: styles.close, onClick: onClose }, '×')),
-        h('p', { style: styles.note }, '每个聊天一份设置，覆盖全局的 agent 任务会话默认值。保存后下一次任务运行生效；改工作目录或 preset 会重建该聊天的任务会话。首次配置需要在聊天里让助手调用 imcron_init。'),
-        state.status === 'error' ? h('p', { style: styles.warn }, `读取失败：${state.error}`) : null,
-        state.status === 'ready' && state.targets.length === 0
-          ? h('p', { style: styles.note }, '还没有任何聊天用过定时任务。')
-          : null,
-        ...state.targets.map((row) => h('section', { key: row.key, style: styles.targetGroup },
-          h('div', { style: styles.targetHead },
-            `${row.channel || '未知渠道'} · ${row.label}`,
-            h('span', { style: styles.badge }, row.initialized ? '独立配置' : '继承全局'),
-            h('span', { style: styles.hint }, ` · ${row.targetId} · ${row.jobCount} 个任务`)),
-          row.sourceInfo === null
-            ? null
-            : h('div', { style: styles.jobMeta }, sourceSummary(row.sourceInfo)),
-          row.initialized === false
-            ? h('p', { style: styles.note }, '这个聊天还没有独立配置：在它的聊天里让助手调用 imcron_init 之后才能在这里编辑。')
-            : openKey === row.key
-              ? h(TargetEditor, { row, onChanged: async () => { await refresh(); setOpenKey(null) } })
+      // "Restore inheritance" removes the row: close the window it was in.
+      React.useEffect(() => {
+        if (editingKey === null) return
+        if (!state.targets.some((row) => row.key === editingKey)) setEditingKey(null)
+      }, [state.targets, editingKey])
+
+      const editingRow = editingKey === null
+        ? null
+        : state.targets.find((row) => row.key === editingKey) ?? null
+
+      return h(React.Fragment, null,
+        h('div', { style: styles.overlay, onClick: onClose },
+          h('div', {
+            style: styles.dialog,
+            role: 'dialog',
+            'aria-modal': 'true',
+            'aria-label': '会话设置',
+            onClick: (event) => event.stopPropagation(),
+          },
+          h('div', { style: styles.dialogHead },
+            h('div', { style: styles.row },
+              h('h3', { style: styles.title }, '会话设置'),
+              h('button', {
+                type: 'button',
+                style: styles.smallButton,
+                disabled: refreshing,
+                onClick: refresh,
+              }, refreshing ? '读取中…' : '刷新')),
+            h('button', { type: 'button', 'aria-label': '关闭', title: '关闭', style: styles.close, onClick: onClose }, '×')),
+          h('p', { style: styles.note }, '每个聊天一份设置，覆盖全局的 agent 任务会话默认值。保存后下一次任务运行生效；改工作目录或 preset 会重建该聊天的任务会话。首次配置需要在聊天里让助手调用 imcron_init。'),
+          state.status === 'error' ? h('p', { style: styles.warn }, `读取失败：${state.error}`) : null,
+          state.status === 'ready' && state.targets.length === 0
+            ? h('p', { style: styles.note }, '还没有任何聊天用过定时任务。')
+            : null,
+          ...state.targets.map((row) => h('section', { key: row.key, style: styles.targetGroup },
+            h('div', { style: styles.targetHead },
+              `${row.channel || '未知渠道'} · ${row.label}`,
+              h('span', { style: styles.badge }, row.initialized ? '独立配置' : '继承全局'),
+              h('span', { style: styles.hint }, ` · ${row.targetId} · ${row.jobCount} 个任务`)),
+            row.sourceInfo === null
+              ? null
+              : h('div', { style: styles.jobMeta }, sourceSummary(row.sourceInfo)),
+            row.initialized === false
+              ? h('p', { style: styles.note }, '这个聊天还没有独立配置：在它的聊天里让助手调用 imcron_init 之后才能在这里编辑。')
               : h('div', { style: styles.row },
                 h('button', {
                   type: 'button',
                   style: styles.smallButton,
-                  onClick: () => setOpenKey(row.key),
+                  onClick: () => setEditingKey(row.key),
                 }, '编辑设置'),
-                h('span', { style: styles.hint }, row.hasOwnScriptDir ? `脚本目录：${row.scriptDir}` : '脚本目录：共享'))))));
+                h('span', { style: styles.hint }, row.hasOwnScriptDir ? `脚本目录：${row.scriptDir}` : '脚本目录：共享')))))),
+        editingRow === null ? null : h('div', {
+          style: { ...styles.overlay, zIndex: 1010 },
+          onClick: () => setEditingKey(null),
+        },
+        h('div', {
+          style: styles.dialog,
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': `会话设置：${editingRow.label}`,
+          onClick: (event) => event.stopPropagation(),
+        },
+        h('div', { style: styles.dialogHead },
+          h('div', { style: styles.row },
+            h('h3', { style: styles.title }, editingRow.label || editingRow.targetId),
+            h('span', { style: styles.hint }, editingRow.targetId)),
+          h('button', {
+            type: 'button', 'aria-label': '关闭', title: '关闭', style: styles.close, onClick: () => setEditingKey(null),
+          }, '×')),
+        h(TargetEditor, { row: editingRow, onChanged: refresh }))))
     }
 
     /** Page head: a button that opens the per-chat settings dialog. */
