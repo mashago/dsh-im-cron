@@ -12,6 +12,7 @@
  * job still needs a chat session to recreate the target, so it stays out.
  */
 import { hostTimezone } from './config.js'
+import { botChatUidOf } from './target-settings.js'
 import { describeSchedule, nextDue } from './core/schedule.js'
 import { withoutExecutionState } from './core/scheduler.js'
 
@@ -54,7 +55,7 @@ function describeSafely(schedule, timezone) {
   }
 }
 
-function rowOf(job, last, now, timezone) {
+function rowOf(job, last, now, timezone, savedLabel = '') {
   const target = job.target ?? {}
   return {
     id: job.id,
@@ -66,7 +67,8 @@ function rowOf(job, last, now, timezone) {
     target: {
       channel: typeof target.channel === 'string' ? target.channel : '',
       targetId: typeof target.targetId === 'string' ? target.targetId : '',
-      label: typeof target.label === 'string' ? target.label : '',
+      // The saved per-chat label wins over the job name frozen at creation.
+      label: savedLabel !== '' ? savedLabel : (typeof target.label === 'string' ? target.label : ''),
       botId: typeof target.botId === 'string' ? target.botId : '',
     },
     payloadPreview: previewOf(job),
@@ -104,7 +106,11 @@ export async function collectJobs(service, now = new Date()) {
   const runs = await service.store.readRuns({ limit: 500 })
   const last = lastRuns(Array.isArray(runs) ? runs : [])
   const timezone = service.config?.timezone ?? hostTimezone(now)
-  return jobs.map((job) => rowOf(job, last.get(job.id), now, timezone))
+  return jobs.map((job) => {
+    const key = botChatUidOf(job.target)
+    const savedLabel = key === null ? '' : (service.targetSettings?.get(key)?.label ?? '')
+    return rowOf(job, last.get(job.id), now, timezone, savedLabel)
+  })
 }
 
 /** The three owner-side actions; anything else is a bad request. */

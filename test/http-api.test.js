@@ -453,3 +453,14 @@ test('targets api: the targets routes stay owner-only', async () => {
   assert.equal((await call(actionRoute, { method: 'POST', body: { botId: 'bot-1', targetId: 'cron-a' } })).status, 403)
   dispose()
 })
+
+test('jobs view: an initialised target shows the label saved on the settings page', async () => {
+  const service = makeService([job()])
+  service.targetSettings = makeTargetSettings([
+    { botId: 'bot-1', targetId: 'cron-a', channel: 'qq', label: '我的私聊', allowGroup: null, scriptDir: '' },
+  ])
+  const rows = await collectJobs(service, new Date('2026-11-27T10:20:00.000Z'))
+  assert.equal(rows[0].target.label, '我的私聊')
+  // The job name stays available where it belongs.
+  assert.equal(rows[0].name, '早报')
+})
