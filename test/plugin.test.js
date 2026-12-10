@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Config, apply, applyDeclaredJobs, startPlugin } from '../index.js'
+import { Config, apply, applyDeclaredJobs, installScriptDirGrants, startPlugin } from '../index.js'
 import { DEFAULT_CONFIG } from '../config.js'
 import { parseConfig } from '../config.js'
 
@@ -709,4 +709,71 @@ test('plugin config: allowGroup defaults to off and stays live through the Loade
   // the value read at startup.
   assert.equal(parseConfig({}).config.allowGroup, false)
   assert.equal(parseConfig({ allowGroup: { get: () => true } }).config.allowGroup, true)
+})
+
+test('script grants: a turn start gives the live chat session its own directory', async () => {
+  const listeners = new Map()
+  const registrations = []
+  const releases = []
+  const ctx = {
+    on(name, handler) {
+      listeners.set(name, handler)
+      return () => listeners.delete(name)
+    },
+    get: (name) => (name === 'sandboxPolicy'
+      ? {
+        registerWritableRoot(session, dir) {
+          registrations.push({ sessionId: session.id, dir })
+          const dispose = () => releases.push(dir)
+          return dispose
+        },
+      }
+      : undefined),
+  }
+  const channel = {
+    describeConversationSync: () => ({ chatType: 'dm' }),
+    describeConversation: async () => ({ chatType: 'dm' }),
+    describeTarget: async () => ({
+      botId: 'bot-1', targetId: 'cron-1', channel: 'qq', chatType: 'dm', botChatUid: 'bot-1:cron-1',
+    }),
+  }
+  const targetSettings = { list: () => [{}], get: () => ({ scriptDir: '/own-scripts' }) }
+  const grants = installScriptDirGrants(ctx, channel, targetSettings, null)
+
+  await listeners.get('session/event')({ id: 'session-1' }, { type: 'turn/start' })
+  assert.deepEqual(registrations, [{ sessionId: 'session-1', dir: '/own-scripts' }])
+  // A second turn re-registers only when the directory changed.
+  await listeners.get('session/event')({ id: 'session-1' }, { type: 'turn/start' })
+  assert.equal(registrations.length, 1)
+  // Other events are ignored entirely.
+  await listeners.get('session/event')({ id: 'session-1' }, { type: 'assistant/message' })
+  assert.equal(registrations.length, 1)
+
+  grants.dispose()
+  assert.deepEqual(releases, ['/own-scripts'])
+})
+
+test('script grants: nothing is registered while no target has a directory', async () => {
+  const listeners = new Map()
+  const registrations = []
+  const ctx = {
+    on(name, handler) {
+      listeners.set(name, handler)
+      return () => {}
+    },
+    get: () => ({
+      registerWritableRoot(session, dir) {
+        registrations.push({ sessionId: session.id, dir })
+        return () => {}
+      },
+    }),
+  }
+  const channel = {
+    describeConversationSync: () => ({ chatType: 'dm' }),
+    describeConversation: async () => ({ chatType: 'dm' }),
+    describeTarget: async () => ({ botId: 'b', targetId: 't', channel: 'qq', chatType: 'dm' }),
+  }
+  installScriptDirGrants(ctx, channel, { list: () => [], get: () => undefined }, null)
+  await listeners.get('session/event')({ id: 'session-1' }, { type: 'turn/start' })
+  assert.deepEqual(registrations, [])
 })

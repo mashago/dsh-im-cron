@@ -279,10 +279,12 @@ export function installScriptDirGrants(ctx, channel, targetSettings, logger) {
     }
   }
 
-  async function ensure(agent) {
-    const session = agent?.session
+  async function ensure(agentOrSession) {
+    const session = agentOrSession?.session ?? agentOrSession
     const sessionId = session?.id
     if (typeof sessionId !== 'string' || sessionId === '') return false
+    // Cheap exit for the common deployment: no per-chat entries at all.
+    if (targetSettings.list().length === 0) return false
     const policy = sandboxPolicy()
     if (policy === null) return false
 
@@ -330,23 +332,30 @@ export function installScriptDirGrants(ctx, channel, targetSettings, logger) {
     }
   }
 
-  const listener = (payload) => {
-    void ensure(payload?.agent).catch(() => {})
-  }
-  let disposeListener = () => {}
-  try {
-    disposeListener = ctx.on('agent/created', listener, { global: true })
-  } catch (error) {
-    logger?.warn?.(`[im-cron] 无法监听 agent/created（脚本目录授权）：${String(error?.message ?? error)}`)
+  // `agent/created` covers new/resumed sessions; `turn/start` covers a session
+  // that is already live when the page enables a directory. Both handlers return
+  // the promise so tests can await them (the emitter ignores the result).
+  const onAgentCreated = (payload) => ensure(payload?.agent)
+  const onTurnStart = (session, event) => (event?.type === 'turn/start' ? ensure(session) : undefined)
+
+  const disposes = []
+  for (const [name, handler] of [['agent/created', onAgentCreated], ['session/event', onTurnStart]]) {
+    try {
+      disposes.push(ctx.on(name, handler, { global: true }))
+    } catch (error) {
+      logger?.warn?.(`[im-cron] 无法监听 ${name}（脚本目录授权）：${String(error?.message ?? error)}`)
+    }
   }
 
   return {
     ensure,
     dispose() {
-      try {
-        disposeListener()
-      } catch {
-        // already disposed
+      for (const dispose of disposes) {
+        try {
+          dispose()
+        } catch {
+          // already disposed
+        }
       }
       for (const sessionId of [...grants.keys()]) release(sessionId)
     },
