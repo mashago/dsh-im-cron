@@ -395,3 +395,12 @@ test('client: target errors are translated and unknown codes fall through', () =
     'cwd', 'agentPreset', 'provider', 'model', 'reasoningEffort', 'permissionPreset',
   ])
 })
+
+test('client: a job group carries the backend identity for display', () => {
+  const groups = internals.groupJobs([{
+    id: 'x',
+    target: { channel: 'qq', targetId: 'cron-1', botChatUid: 'bot-1:cron-1', label: '日报' },
+  }])
+  assert.equal(groups[0].botChatUid, 'bot-1:cron-1')
+  assert.equal(groups[0].label, '日报')
+})

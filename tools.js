@@ -244,15 +244,31 @@ function createToolRuntime(ctx) {
    * failed lookup falls back to the global switch instead of failing the call.
    */
   async function allowGroupFor(im, sessionId) {
-    if (typeof im.isGroupAllowed !== 'function') return im.config.allowGroup
-    const fallback = im.isGroupAllowed()
+    const globalAllowed = typeof im.isGroupAllowed === 'function' ? im.isGroupAllowed() : im.config.allowGroup
+    if (typeof im.isGroupAllowed !== 'function') return { allowed: globalAllowed, source: 'global' }
     let target = null
     try {
       target = await im.channel.describeTarget(sessionId)
     } catch {
       target = null
     }
-    return target === null ? fallback : im.isGroupAllowed(target)
+    if (target === null) return { allowed: globalAllowed, source: 'global' }
+    const entry = im.targetSettings?.get(botChatUidOf(target))
+    return {
+      allowed: im.isGroupAllowed(target),
+      source: entry !== undefined && typeof entry.allowGroup === 'boolean' ? 'target' : 'global',
+    }
+  }
+
+  /**
+   * `group-disabled` comes from the shared routing table, which cannot know
+   * whether this chat's own settings or the deployment row turned groups off.
+   * Say which one, so the reader knows where to flip it.
+   */
+  function groupDisabledError(source) {
+    return new ToolError('group-disabled', source === 'target'
+      ? '这个聊天的会话设置关闭了群定时任务；请到插件页 → dsh-im-cron → 会话设置，打开「允许在这个聊天里使用定时任务」'
+      : '部署的全局设置关闭了群定时任务（im-cron 行的 allowGroup）；也可以先在本聊天里初始化独立配置，再单独打开它的开关')
   }
 
   /** This chat's `targets.json` entry, when it has one. */
@@ -363,8 +379,9 @@ function createToolRuntime(ctx) {
     const target = await channel.resolveTarget(sessionId, {
       jobName: name,
       allowChannels: im.config.allowChannels,
-      allowGroup,
+      allowGroup: allowGroup.allowed,
     }).catch((error) => {
+      if (error?.code === 'group-disabled') throw groupDisabledError(allowGroup.source)
       throw new ToolError(error?.code ?? 'resolve-target-failed', error?.message ?? String(error))
     })
 
@@ -955,13 +972,16 @@ function createToolRuntime(ctx) {
       const current = await im.channel.describeTarget(sessionId)
       if (current !== null && current.targetId === job.target.targetId) {
         let target
+        let resumeGroup = { allowed: undefined, source: 'global' }
         try {
+          resumeGroup = await allowGroupFor(im, sessionId)
           target = await im.channel.resolveTarget(sessionId, {
             jobName: job.name,
             allowChannels: im.config.allowChannels,
-            allowGroup: await allowGroupFor(im, sessionId),
+            allowGroup: resumeGroup.allowed,
           })
         } catch (error) {
+          if (error?.code === 'group-disabled') throw groupDisabledError(resumeGroup.source)
           throw new ToolError(error?.code ?? 'resolve-target-failed', error?.message ?? String(error))
         }
         next.target = {

@@ -70,6 +70,7 @@ function rowOf(job, last, now, timezone, savedLabel = '') {
       // The saved per-chat label wins over the job name frozen at creation.
       label: savedLabel !== '' ? savedLabel : (typeof target.label === 'string' ? target.label : ''),
       botId: typeof target.botId === 'string' ? target.botId : '',
+      botChatUid: botChatUidOf(job.target) ?? '',
     },
     payloadPreview: previewOf(job),
     enabled: job.enabled !== false,

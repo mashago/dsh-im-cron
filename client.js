@@ -969,6 +969,7 @@ window.__ModuleLoader__.load({
             key,
             channel: target.channel ?? '',
             targetId: target.targetId ?? '',
+            botChatUid: target.botChatUid ?? '',
             label: target.label ?? '',
             jobs: [],
           }
@@ -988,6 +989,7 @@ window.__ModuleLoader__.load({
           key: group.key,
           channel: group.channel,
           targetId: group.targetId,
+          botChatUid: group.botChatUid,
           label: group.label,
           total: group.jobs.length,
           statuses: JOB_STATUS_ORDER
@@ -1235,7 +1237,8 @@ window.__ModuleLoader__.load({
         ...groups.map((group) => h('section', { key: group.key, style: styles.targetGroup },
           h('div', { style: styles.targetHead },
             `${group.channel || '未知渠道'} · ${group.label || group.targetId || '未知目标'}`,
-            h('span', { style: styles.hint }, `${group.targetId === '' ? '' : ` · ${group.targetId}`} · ${group.total} 个任务`)),
+            h('span', { style: styles.hint }, ` · ${group.total} 个任务`)),
+          h('div', { style: styles.jobMeta }, `botChatUid：${group.botChatUid || group.targetId || '（未知）'}`),
           ...group.statuses.map((bucket) => h('div', { key: bucket.status, style: styles.statusGroup },
             h('div', { style: styles.statusHead }, `${bucket.label}（${bucket.jobs.length}）`),
             ...bucket.jobs.map((job) => row(job, bucket.status))))))))
@@ -1542,7 +1545,8 @@ window.__ModuleLoader__.load({
             h('div', { style: styles.targetHead },
               `${row.channel || '未知渠道'} · ${row.label}`,
               h('span', { style: styles.badge }, row.initialized ? '独立配置' : '继承全局'),
-              h('span', { style: styles.hint }, ` · ${row.targetId} · ${row.jobCount} 个任务`)),
+              h('span', { style: styles.hint }, ` · ${row.jobCount} 个任务`)),
+            h('div', { style: styles.jobMeta }, `botChatUid：${row.botChatUid || row.targetId}`),
             row.sourceInfo === null
               ? null
               : h('div', { style: styles.jobMeta }, sourceSummary(row.sourceInfo)),
@@ -1569,7 +1573,7 @@ window.__ModuleLoader__.load({
         h('div', { style: styles.dialogHead },
           h('div', { style: styles.row },
             h('h3', { style: styles.title }, editingRow.label || editingRow.targetId),
-            h('span', { style: styles.hint }, editingRow.targetId)),
+            h('span', { style: styles.hint }, editingRow.botChatUid || editingRow.targetId)),
           h('button', {
             type: 'button', 'aria-label': '关闭', title: '关闭', style: styles.close, onClick: () => setEditingKey(null),
           }, '×')),

@@ -823,3 +823,18 @@ test('tools: imcron_run reports the refusal when no allowed root has the script'
     (error) => error.code === 'script-not-found',
   )
 })
+
+test('tools: a group rejection names the layer that disabled it', async () => {
+  const { call, targetSettings, imCron } = await harness({ chatType: 'group', config: { allowGroup: false } })
+  await assert.rejects(
+    call('imcron_remind', { text: '组内提醒', cron: '0 9 * * *' }),
+    (error) => error.code === 'group-disabled' && /全局/.test(error.message),
+  )
+
+  const target = await imCron.channel.describeTarget('session-chat-1')
+  await targetSettings.upsert(target, { allowGroup: false })
+  await assert.rejects(
+    call('imcron_remind', { text: '组内提醒', cron: '0 9 * * *' }),
+    (error) => error.code === 'group-disabled' && /会话设置/.test(error.message),
+  )
+})

@@ -112,7 +112,7 @@ test('jobs view: rows carry the raw flags the client groups by', async () => {
   assert.equal(byId.get('imc-a').lastResult, 'failed/timeout')
   assert.equal(byId.get('imc-a').lastRunAt, '2026-11-27T10:10:05.000Z')
   assert.deepEqual(byId.get('imc-a').target, {
-    channel: 'qq', targetId: 'cron-a', label: '早报群', botId: 'bot-1',
+    channel: 'qq', targetId: 'cron-a', label: '早报群', botId: 'bot-1', botChatUid: 'bot-1:cron-a',
   })
   assert.equal(byId.get('imc-a').payloadKind, 'agent')
   assert.equal(byId.get('imc-a').payloadPreview, 'x')
