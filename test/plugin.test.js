@@ -781,3 +781,26 @@ test('script grants: nothing is registered while no target has a directory', asy
   await listeners.get('session/event')({ id: 'session-1' }, { type: 'turn/start' })
   assert.deepEqual(registrations, [])
 })
+
+test('apply: a plugin stopped before init finishes never runs a declared job', async () => {
+  const dir = await tempDir()
+  let nowMs = Date.parse('2026-11-20T01:00:00+08:00')
+  const ctx = fakeCtx()
+  const runtime = startPlugin(ctx, {
+    stateDir: dir,
+    timezone: 'Asia/Shanghai',
+    jobs: [{
+      id: 'decl-late',
+      name: '迟到',
+      schedule: { at: iso(nowMs + 60_000) },
+      payload: { kind: 'notify', text: 'x' },
+    }],
+  }, { now: () => new Date(nowMs) })
+
+  runtime.stop()
+  await runtime.ready
+  nowMs += 61_000
+  const outcome = await runtime.scheduler.tick()
+  assert.deepEqual(outcome.fired, [])
+  assert.equal((await runtime.store.readRuns({ limit: 5 })).length, 0)
+})

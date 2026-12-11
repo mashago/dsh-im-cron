@@ -328,6 +328,8 @@ Defaults: `notify` → `always`, `command` → `always`, `agent` → `always`.
 
 Silence is never silent: a run that sent nothing still lands in `runs.jsonl`, and failure output is always delivered under `always` / `on-failure`.
 
+A retry stops if the task was deleted or paused during the backoff. A failure message carries at most 2 000 characters of stderr (the record keeps 4 000), so one huge line cannot make the IM backend reject the alert.
+
 dsh-im has no `retryable` flag; error codes drive the decision:
 
 | Error code | Handling |
@@ -474,8 +476,9 @@ $DSH_HOME/im-cron/
     <targetId>/           that chat's own script directory (created when enabled)
 ```
 
-- Writes are `tmp → fsync → rename`.
-- A corrupt `state.json` is copied to `state.json.corrupt-<timestamp>` and the plugin **starts empty**; DSH is unaffected.
+- Writes are `tmp → fsync → rename`. `state.json.bak` is the file that was on disk before the current one — it is renamed into place, never copied, so it can only ever hold a complete state.
+- A corrupt `state.json` is moved to `state.json.corrupt-<timestamp>`; the plugin then recovers from `state.json.bak` (so chat-created tasks survive) and only starts empty when both copies are unusable. Note that a recovery also brings back a task deleted shortly before the corruption.
+- A stored task whose schedule cannot be computed (an older version, a hand edit) is marked `state: invalid` and skipped instead of stopping the whole scheduling loop; `imcron_resume` clears it.
 - `runs.jsonl` fields: `at`, `jobId`, `mode`, `occurrence`, `trigger`, `durationMs`, `result{kind,exit?,reason?}`, `deliver{status,attempts?,error?,reason?}`, `sessionId?`, `turn?`, `textTail?`.
 
 ### Idempotency

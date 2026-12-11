@@ -551,3 +551,37 @@ test('scheduler: an interrupted attempt spends one unit of the maxRuns budget', 
   // The only allowed attempt was the crashed one, so the job is finished.
   assert.ok(job.endedAt !== undefined)
 })
+
+test('scheduler: a stopped scheduler never fires or re-arms', async () => {
+  const { scheduler, calls, clock } = await setup()
+  const due = clock.now.getTime() + 1_000
+  await scheduler.upsertJob(atJob(due))
+  scheduler.stop()
+  // Changing the jobs after stop must not arm a timer again.
+  await scheduler.upsertJob(atJob(due + 1_000, { id: 'imc-late' }))
+  assert.equal(scheduler.armedDeadline(), null)
+  clock.now = new Date(due + 60_000)
+  const result = await scheduler.tick()
+  assert.deepEqual(result.fired, [])
+  assert.equal(calls.length, 0)
+})
+
+test('scheduler: one unparseable schedule disables only that job', async () => {
+  const { scheduler, calls, clock } = await setup()
+  const due = clock.now.getTime() + 1_000
+  await scheduler.upsertJob({
+    ...atJob(due),
+    id: 'imc-bad',
+    schedule: { kind: 'cron', expression: '99 99 * * *', timezone: 'Asia/Shanghai' },
+  })
+  await scheduler.upsertJob(atJob(due, { id: 'imc-good' }))
+  clock.now = new Date(due + 1_000)
+
+  const first = await scheduler.tick()
+  assert.deepEqual(first.fired.map((entry) => entry.jobId), ['imc-good'])
+  assert.equal(scheduler.getJob('imc-bad').state, 'invalid')
+
+  const second = await scheduler.tick()
+  assert.deepEqual(second.fired, [])
+  assert.equal(calls.length, 1)
+})

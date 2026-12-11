@@ -26,6 +26,7 @@ async function setup(overrides = {}) {
     fail: await script('fail.sh', 'printf "boom\\nline2" >&2; exit 2'),
     empty: await script('empty.sh', 'true'),
     quietFail: await script('quiet-fail.sh', 'exit 3'),
+    noisyFail: await script('noisy-fail.sh', "head -c 100000 /dev/zero | tr '\\0' x >&2; exit 1"),
     slow: await script('slow.sh', 'sleep 5'),
   }
   const { config } = parseConfig({ stateDir: dir, ...overrides })
@@ -344,4 +345,38 @@ test('job: a frozen scriptRoot is the spawn cwd, and an old job keeps the shared
   await runner.run({ job: { id: 'imc-old', name: 'old', deliver: 'never', schedule, payload: { kind: 'command', script: '/tmp/old.sh' } } })
   assert.equal(calls[0].cwd, '/own-dir')
   assert.equal(calls[1].cwd, config.scriptDir)
+})
+
+test('job: a delivery retry stops when the job disappears during the backoff', async () => {
+  const { store, config, paths } = await setup()
+  const sends = []
+  const sleeps = []
+  const runner = createJobRunner({
+    store,
+    config,
+    send: async () => {
+      sends.push(1)
+      return { status: 'pending', code: 'transient', detail: 'bot-not-connected' }
+    },
+    sleep: async (ms) => { sleeps.push(ms) },
+  })
+  const { record } = await runner.run({
+    job: job({ payload: { kind: 'command', script: paths.echo } }),
+    occurrence: NOW,
+    stillWanted: () => false,
+  })
+  assert.equal(sends.length, 1)
+  assert.deepEqual(sleeps, [])
+  assert.deepEqual(record.deliver, { status: 'skipped', reason: 'job-gone', attempts: 1 })
+})
+
+test('job: a huge single-line failure is truncated before delivery', async () => {
+  const { runner, sent, paths } = await setup()
+  const { record } = await runner.run({
+    job: job({ payload: { kind: 'command', script: paths.noisyFail }, deliver: 'always' }),
+    occurrence: NOW,
+  })
+  assert.equal(record.result.kind, 'failed')
+  assert.ok(sent[0].text.length < 2100, `delivered ${sent[0].text.length} chars`)
+  assert.ok(String(record.result.detail).length <= 4100, `detail ${String(record.result.detail).length} chars`)
 })

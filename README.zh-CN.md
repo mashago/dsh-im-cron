@@ -327,6 +327,8 @@ chmod +x ~/.dsh/im-cron/workspace/stock-report.sh
 
 不发也会留痕：没发的运行照样写 `runs.jsonl`；`always` / `on-failure` 下失败信息永远会推。
 
+退避重试期间如果任务被删除或暂停，重试会停止；失败消息最多带 2 000 字 stderr（记录里留 4 000），超长单行不会让 IM 后端拒收整条告警。
+
 dsh-im 没有 `retryable` 标记，按错误码判定：
 
 | 错误码 | 处理 |
@@ -471,8 +473,9 @@ $DSH_HOME/im-cron/
     <targetId>/           该聊天自己的脚本目录（启用后创建）
 ```
 
-- 写入是 `tmp → fsync → rename`。
-- `state.json` 损坏时复制成 `state.json.corrupt-<时间戳>`，**按空状态启动**，DSH 不受影响。
+- 写入是 `tmp → fsync → rename`。`state.json.bak` 是「上一份真正落盘的 state」——用 rename 轮换、不是复制，所以它只可能是完整状态。
+- `state.json` 损坏时**移动**成 `state.json.corrupt-<时间戳>`，然后从 `state.json.bak` 恢复（聊天里建的任务因此不会丢）；只有两份都不可用时才按空状态启动。注意：恢复会把「损坏前不久刚删掉的任务」一起带回来。
+- 存下来的任务如果排期算不出来（老版本写的、手工改过），会被标成 `state: invalid` 并跳过，而不是让整个调度循环停摆；`imcron_resume` 可以清掉该状态。
 - `runs.jsonl` 字段：`at`、`jobId`、`mode`、`occurrence`、`trigger`、`durationMs`、`result{kind,exit?,reason?}`、`deliver{status,attempts?,error?,reason?}`、`sessionId?`、`turn?`、`textTail?`。
 
 ### 幂等

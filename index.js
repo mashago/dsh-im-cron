@@ -488,7 +488,10 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
   const scheduler = createScheduler({ store, config, runner, logger, now: clock })
 
   let disposeJobsApi = null
+  /** Set by `stop()`; a disposed instance must not apply config or arm timers. */
+  let stopped = false
   const stop = () => {
+    stopped = true
     try {
       scheduler.stop()
     } catch (error) {
@@ -529,9 +532,11 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
   // rebuild its session on the next run. Loading both, then arming, keeps the
   // first run honest.
   const ready = Promise.all([scheduler.ensureLoaded(), targetSettings.load()])
-    .then(() => applyDeclaredJobs(scheduler, config, logger, clock(), { prune: jobsTrusted }))
+    .then(() => (stopped ? 0 : applyDeclaredJobs(scheduler, config, logger, clock(), { prune: jobsTrusted })))
     .then((count) => {
-      logger.info?.(`[im-cron] delivery=${im.available ? 'dshIm' : 'pending'} agent=${agentTurn.available ? 'on' : 'off'} jobs=${count} stateDir=${config.stateDir}`)
+      if (!stopped) {
+        logger.info?.(`[im-cron] delivery=${im.available ? 'dshIm' : 'pending'} agent=${agentTurn.available ? 'on' : 'off'} jobs=${count} stateDir=${config.stateDir}`)
+      }
       return count
     })
     .catch((error) => {
@@ -539,7 +544,7 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
       return 0
     })
     .finally(() => {
-      scheduler.start()
+      if (!stopped) scheduler.start()
     })
 
   const service = {

@@ -51,3 +51,10 @@ test('exec: empty entry is rejected without spawning', async () => {
   const result = await runCommand({})
   assert.equal(result.spawnError, 'command-empty')
 })
+test('exec: a timeout kills a background child that still holds the pipes', async () => {
+  const started = Date.now()
+  const result = await runCommand({ argv: ['/bin/sh', '-c', 'sleep 5 &'] }, { timeoutSeconds: 1 })
+  const took = Date.now() - started
+  assert.equal(result.timedOut, true)
+  assert.ok(took < 3000, `took ${took}ms`)
+})

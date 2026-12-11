@@ -10,6 +10,9 @@ import { diag } from '../diag.js'
 
 const STDERR_LINES = 15
 const TEXT_TAIL_CHARS = 500
+/** A single stderr line can be megabytes; the chat message and the record must not be. */
+const MAX_FAILURE_TEXT = 2_000
+const MAX_FAILURE_DETAIL = 4_000
 
 function jobLabel(job) {
   return job.name && String(job.name).trim() !== '' ? String(job.name).trim() : job.id
@@ -28,19 +31,19 @@ function clip(text, max) {
 function formatCommandFailure(job, outcome) {
   const label = jobLabel(job)
   if (outcome.spawnError !== undefined) {
-    return `⚠️ ${label} 无法启动：${outcome.spawnError}`
+    return clip(`⚠️ ${label} 无法启动：${outcome.spawnError}`, MAX_FAILURE_TEXT)
   }
   if (outcome.timedOut) {
     return `⚠️ ${label} 超时被终止（${Math.round(outcome.durationMs / 1000)}s）`
   }
-  const detail = tailLines(outcome.stderr, STDERR_LINES) || tailLines(outcome.stdout, STDERR_LINES)
+  const detail = clip(tailLines(outcome.stderr, STDERR_LINES) || tailLines(outcome.stdout, STDERR_LINES), MAX_FAILURE_TEXT)
   const header = `⚠️ ${label} failed（exit ${outcome.exitCode ?? outcome.signal ?? 'unknown'}）`
   return detail === '' ? header : `${header}\n\n${detail}`
 }
 
 /** Last 15 lines of a stderr-ish body for the failure message. */
 function failureDetail(outcome) {
-  return tailLines(outcome.stderr, STDERR_LINES) || tailLines(outcome.stdout, STDERR_LINES)
+  return clip(tailLines(outcome.stderr, STDERR_LINES) || tailLines(outcome.stdout, STDERR_LINES), MAX_FAILURE_DETAIL)
 }
 
 function successText(job) {
@@ -79,7 +82,28 @@ function shouldDeliver(job, ok) {
  *
  * @returns {Promise<{ status: 'sent'|'failed'|'pending'|'skipped', code?: string, error?: string, attempts: number }>}
  */
-async function deliverWithPolicy(send, job, text, { sleep = defaultSleep, logger = null, retryDelayMs = [5_000, 30_000] } = {}) {
+/**
+ * Why a retry must stop, or null when it may continue.
+ *
+ * A job can be deleted, paused or invalidated, and the plugin can be shut down,
+ * while the backoff sleeps. Retrying into that state sends a message for a job
+ * that no longer exists, so every retry re-checks both.
+ * @returns {'cancelled' | 'job-gone' | null}
+ */
+function stopReason({ signal, stillWanted }) {
+  if (signal?.aborted === true) return 'cancelled'
+  if (typeof stillWanted === 'function') {
+    try {
+      if (stillWanted() === false) return 'job-gone'
+    } catch {
+      // A broken predicate must not keep the retry loop alive either.
+      return 'job-gone'
+    }
+  }
+  return null
+}
+
+async function deliverWithPolicy(send, job, text, { sleep = defaultSleep, logger = null, retryDelayMs = [5_000, 30_000], signal, stillWanted } = {}) {
   // No sender at all means "there is nowhere to deliver", not "the bot is
   // offline". The CLI runs jobs without dsh-im on purpose and expects `skipped`;
   // a missing channel inside DSH still reaches `send` and goes through the
@@ -108,8 +132,12 @@ async function deliverWithPolicy(send, job, text, { sleep = defaultSleep, logger
     if (status === 'pending' || code === 'transient') {
       const delay = retryDelayMs[attempts - 1]
       if (delay !== undefined) {
+        const before = stopReason({ signal, stillWanted })
+        if (before !== null) return { status: 'skipped', reason: before, attempts }
         logger?.warn?.(`[im-cron] 投递未完成（${code}），${Math.round(delay / 1000)}s 后重试（第 ${attempts} 次）`)
         await sleep(delay)
+        const after = stopReason({ signal, stillWanted })
+        if (after !== null) return { status: 'skipped', reason: after, attempts }
         continue
       }
       return { status: 'pending', code, error: outcome?.detail ?? code, attempts }
@@ -134,10 +162,12 @@ export function createJobRunner({
 } = {}) {
   /**
    * Execute one occurrence.
-   * @param {{ job: object, occurrence: Date | string, trigger?: 'schedule'|'manual', signal?: AbortSignal }} input
+   * @param {{ job: object, occurrence: Date | string, trigger?: 'schedule'|'manual', signal?: AbortSignal, stillWanted?: () => boolean }} input
+   *   `stillWanted` lets the scheduler stop a delivery retry once the job was
+   *   deleted, paused or invalidated while the backoff was sleeping.
    * @returns {Promise<{ record: object, patch: object, delivered: boolean }>}
    */
-  async function run({ job, occurrence, trigger = 'schedule', signal }) {
+  async function run({ job, occurrence, trigger = 'schedule', signal, stillWanted }) {
     const startedAt = Date.now()
     const occurrenceIso = occurrence instanceof Date ? occurrence.toISOString() : String(occurrence)
     diag('runner:enter', {
@@ -243,8 +273,13 @@ export function createJobRunner({
       // lands in `runs.jsonl` with the reason it sent nothing.
       record.deliver = { status: 'skipped', reason: 'no-output' }
     } else {
-      const delivery = await deliverWithPolicy(send, job, text, { sleep, logger })
-      record.deliver = { status: delivery.status, ...(delivery.error === undefined ? {} : { error: delivery.error }), attempts: delivery.attempts }
+      const delivery = await deliverWithPolicy(send, job, text, { sleep, logger, signal, stillWanted })
+      record.deliver = {
+        status: delivery.status,
+        ...(delivery.error === undefined ? {} : { error: delivery.error }),
+        ...(delivery.reason === undefined ? {} : { reason: delivery.reason }),
+        attempts: delivery.attempts,
+      }
       delivered = delivery.status === 'sent'
       if (delivery.status === 'failed' && delivery.code === 'target-invalid') patch.state = 'needs-rebind'
     }

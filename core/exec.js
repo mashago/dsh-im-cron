@@ -70,8 +70,13 @@ async function posixShell() {
   return cachedShell
 }
 
-function killTree(child, { force = false } = {}) {
-  if (child === null || child === undefined || child.exitCode !== null) return
+function killTree(child, { force = false, evenIfExited = false } = {}) {
+  if (child === null || child === undefined) return
+  // A shell that already exited can leave background grandchildren holding the
+  // output pipes open, which keeps `close` from firing. On a timeout or an abort
+  // the whole process group still has to die; on a normal completion this
+  // function is not called at all.
+  if (!evenIfExited && child.exitCode !== null) return
   const pid = child.pid
   if (typeof pid !== 'number') return
   if (process.platform === 'win32') {
@@ -164,8 +169,8 @@ export async function runCommand(entry, options = {}) {
 
     const onAbort = () => {
       aborted = true
-      killTree(child)
-      killTimer = setTimeout(() => killTree(child, { force: true }), SIGTERM_GRACE_MS)
+      killTree(child, { evenIfExited: true })
+      killTimer = setTimeout(() => killTree(child, { force: true, evenIfExited: true }), SIGTERM_GRACE_MS)
       killTimer.unref?.()
     }
 
@@ -203,8 +208,8 @@ export async function runCommand(entry, options = {}) {
     if (timeoutMs !== null) {
       timeoutTimer = setTimeout(() => {
         timedOut = true
-        killTree(child)
-        killTimer = setTimeout(() => killTree(child, { force: true }), SIGTERM_GRACE_MS)
+        killTree(child, { evenIfExited: true })
+        killTimer = setTimeout(() => killTree(child, { force: true, evenIfExited: true }), SIGTERM_GRACE_MS)
         killTimer.unref?.()
       }, timeoutMs)
     }

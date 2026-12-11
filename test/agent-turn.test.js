@@ -821,3 +821,22 @@ test('agent: a target permission preset wins over the global row', async () => {
   assert.equal(result.ok, true)
   assert.deepEqual(harness.presetCalls.map((call) => call.name), ['danger-full-access'])
 })
+
+test('agent: a slow turn logs the soft deadline and still settles stuck', async () => {
+  const warnings = []
+  const harness = createHarness({
+    timeoutSeconds: 0.05,
+    plan: (msg, api) => {
+      api.startOnly()
+      api.agent.status = 'running'
+    },
+  })
+  // Production always passes a logger; with one, the soft-deadline callback used
+  // to throw a ReferenceError and never installed the hard deadline.
+  const runtime = harness.runtime({ logger: { warn: (line) => warnings.push(String(line)) } })
+  const result = await runtime.runTurn(job(), { prompt: 'x' })
+  assert.equal(result.ok, false)
+  assert.equal(result.result.reason, 'stuck')
+  assert.equal(harness.cancels.length, 1)
+  assert.ok(warnings.some((line) => /超过 0\.05s 仍在运行/u.test(line)), warnings.join('\n'))
+})

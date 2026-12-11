@@ -593,9 +593,16 @@ export function createAgentTurn({
       // soft deadline still has a real answer worth delivering. The hard stage
       // settles `stuck`, and only that stage cancels the turn.
       timeoutTimer = setTimeout(() => {
-        witness?.({ kind: 'slow', turn: ourTurn ?? candidateTurn })
-        hardTimer = setTimeout(() => settle({ kind: 'stuck', turn: ourTurn ?? candidateTurn }), hardTimeoutMs - timeoutMs)
+        // Arm the hard deadline first: a reporting callback must never be able to
+        // stop the only stage that actually ends the run.
+        const turn = ourTurn ?? candidateTurn
+        hardTimer = setTimeout(() => settle({ kind: 'stuck', turn }), hardTimeoutMs - timeoutMs)
         hardTimer.unref?.()
+        try {
+          witness?.({ kind: 'slow', turn })
+        } catch {
+          // Losing the log line is acceptable; losing the hard deadline is not.
+        }
       }, timeoutMs)
       timeoutTimer.unref?.()
     }
@@ -737,7 +744,7 @@ export function createAgentTurn({
         signal: options.signal,
         witness: (stage) => {
           if (stage.kind !== 'slow') return
-          logger?.warn?.(`[im-cron] 任务 ${job?.id ?? '?'} 超过 ${timeoutSeconds}s 仍在运行，继续等到 ${Math.round(hardMs / 1000)}s`)
+          logger?.warn?.(`[im-cron] 任务 ${job?.id ?? '?'} 超过 ${seconds}s 仍在运行，继续等到 ${Math.round(hardMs / 1000)}s`)
         },
       })
       try {

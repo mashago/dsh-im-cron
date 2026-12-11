@@ -97,6 +97,8 @@ export function createScheduler({
   let armedFor = null
   let running = false
   let dirty = false
+  /** Set by `stop()`; a disposed scheduler must never arm a timer or run a job. */
+  let disposed = false
   const inFlight = new Map()
   const listeners = new Set()
 
@@ -308,7 +310,14 @@ export function createScheduler({
     for (const job of state.jobs) {
       if (!isRunnable(job)) continue
       const after = new Date(job.lastFiredFor ?? job.createdAt ?? readNow().getTime())
-      const due = nextDue(scheduleOf(job), after)
+      let due
+      try {
+        due = nextDue(scheduleOf(job), after)
+      } catch {
+        // A job whose schedule cannot be computed must not stop the others from
+        // arming; `tick` marks it invalid on its next pass.
+        continue
+      }
       if (due === undefined || due === null) continue
       const at = due.getTime()
       if (!Number.isFinite(at)) continue
@@ -326,6 +335,7 @@ export function createScheduler({
    * that is already due is left to the sweep — arming it would spin.
    */
   function arm() {
+    if (disposed) return
     if (deadlineTimer !== null) {
       clearTimeout(deadlineTimer)
       deadlineTimer = null
@@ -382,9 +392,15 @@ export function createScheduler({
     // settle into the *current* record, not the captured one, or the run's task
     // session / budget / inflight claim lands in an object nobody reads.
     const liveJob = () => findJob(job.id)
+    // A delivery retry must stop when this job disappears or is paused, instead
+    // of sending a message for a task the user already deleted.
+    const stillWanted = () => {
+      const live = liveJob()
+      return live !== undefined && isRunnable(live)
+    }
     const task = (async () => {
       try {
-        const { patch } = await runner.run({ job, occurrence: slot, trigger: 'schedule' })
+        const { patch } = await runner.run({ job, occurrence: slot, trigger: 'schedule', stillWanted })
         diag('fire:runner-returned', { jobId: job.id, slot: slot.toISOString(), durationMs: Date.now() - startedAt, patch })
         const live = liveJob()
         if (live !== undefined) patchJob(live, patch)
@@ -455,6 +471,7 @@ export function createScheduler({
    * @returns {Promise<{ fired: Array<{ jobId: string, occurrence: string }>, skipped: Array<{ jobId: string, reason: string }> }>}
    */
   async function tick() {
+    if (disposed) return { fired: [], skipped: [] }
     if (running) {
       diag('tick:reentered-while-running')
       return { fired: [], skipped: [] }
@@ -473,62 +490,72 @@ export function createScheduler({
           diag('tick:not-runnable', { jobId: job.id, enabled: job.enabled, state: job.state ?? null, endedAt: job.endedAt ?? null })
           continue
         }
-        const after = new Date(job.lastFiredFor ?? job.createdAt ?? nowMs)
-        const slots = collectDueSlots(scheduleOf(job), after, nowMs)
-        if (slots.length === 0) {
-          // No future occurrence at all is the only `ended` signal for schedules
-          // that can run dry; a merely skipped backlog keeps its future slots.
-          const future = nextDue(scheduleOf(job), after)
-          if (future === undefined) {
-            job.endedAt = nowDate.toISOString()
-            dirty = true
+        try {
+          const after = new Date(job.lastFiredFor ?? job.createdAt ?? nowMs)
+          const slots = collectDueSlots(scheduleOf(job), after, nowMs)
+          if (slots.length === 0) {
+            // No future occurrence at all is the only `ended` signal for schedules
+            // that can run dry; a merely skipped backlog keeps its future slots.
+            const future = nextDue(scheduleOf(job), after)
+            if (future === undefined) {
+              job.endedAt = nowDate.toISOString()
+              dirty = true
+            }
+            diag('tick:no-due', { jobId: job.id, after: after.toISOString(), future: future?.toISOString() ?? null })
+            continue
           }
-          diag('tick:no-due', { jobId: job.id, after: after.toISOString(), future: future?.toISOString() ?? null })
-          continue
-        }
 
-        const latest = slots[slots.length - 1]
-        const fresh = nowMs - latest.getTime() <= freshness
-        const backlog = slots.length > 1 || !fresh
-        // A backlog is consumed, never replayed: a reminder past its window is
-        // stale, and replaying intervals would burst duplicate work at startup.
-        const toRun = backlog ? null : latest
-        diag('tick:due', {
-          jobId: job.id,
-          after: after.toISOString(),
-          slots: slots.map((slot) => slot.toISOString()),
-          latest: latest.toISOString(),
-          fresh,
-          backlog,
-          willRun: toRun !== null,
-        })
+          const latest = slots[slots.length - 1]
+          const fresh = nowMs - latest.getTime() <= freshness
+          const backlog = slots.length > 1 || !fresh
+          // A backlog is consumed, never replayed: a reminder past its window is
+          // stale, and replaying intervals would burst duplicate work at startup.
+          const toRun = backlog ? null : latest
+          diag('tick:due', {
+            jobId: job.id,
+            after: after.toISOString(),
+            slots: slots.map((slot) => slot.toISOString()),
+            latest: latest.toISOString(),
+            fresh,
+            backlog,
+            willRun: toRun !== null,
+          })
 
-        if (toRun === null) {
-          // Advance the water mark so a backlog never replays on the next tick.
-          // A slot that does run is claimed by `fire()` instead.
-          job.lastFiredFor = latest.toISOString()
+          if (toRun === null) {
+            // Advance the water mark so a backlog never replays on the next tick.
+            // A slot that does run is claimed by `fire()` instead.
+            job.lastFiredFor = latest.toISOString()
+            dirty = true
+            skipped.push({ jobId: job.id, reason: `backlog:${slots.length}` })
+            continue
+          }
+
+          if (!withinActiveHours(toRun.getTime())) {
+            // Consume the slot instead of deferring it: a reminder that missed its
+            // window is stale news, and deferring would stack overnight slots into
+            // one burst at the window open. A one-shot job is finished by this.
+            job.lastFiredFor = toRun.toISOString()
+            if (scheduleOf(job).kind === 'at') job.endedAt = readNow().toISOString()
+            dirty = true
+            diag('tick:outside-active-hours', { jobId: job.id, slot: toRun.toISOString(), activeHours: config.activeHours })
+            skipped.push({ jobId: job.id, reason: 'active-hours' })
+            continue
+          }
+
+          const result = await fire(job, toRun)
+          if (result.skipped !== null) {
+            skipped.push({ jobId: job.id, reason: result.skipped })
+          } else {
+            fired.push({ jobId: job.id, occurrence: toRun.toISOString() })
+          }
+        } catch (error) {
+          // One unparseable schedule record (an older version, a hand edit, a
+          // corrupted field) must disable that job only. Throwing out of the loop
+          // would stop every job after it on every pass.
+          job.state = 'invalid'
           dirty = true
-          skipped.push({ jobId: job.id, reason: `backlog:${slots.length}` })
-          continue
-        }
-
-        if (!withinActiveHours(toRun.getTime())) {
-          // Consume the slot instead of deferring it: a reminder that missed its
-          // window is stale news, and deferring would stack overnight slots into
-          // one burst at the window open. A one-shot job is finished by this.
-          job.lastFiredFor = toRun.toISOString()
-          if (scheduleOf(job).kind === 'at') job.endedAt = readNow().toISOString()
-          dirty = true
-          diag('tick:outside-active-hours', { jobId: job.id, slot: toRun.toISOString(), activeHours: config.activeHours })
-          skipped.push({ jobId: job.id, reason: 'active-hours' })
-          continue
-        }
-
-        const result = await fire(job, toRun)
-        if (result.skipped !== null) {
-          skipped.push({ jobId: job.id, reason: result.skipped })
-        } else {
-          fired.push({ jobId: job.id, occurrence: toRun.toISOString() })
+          logger?.error?.(`[im-cron] 任务 ${job.id} 的排期无法计算，已标记为 invalid：${errorText(error)}`)
+          skipped.push({ jobId: job.id, reason: 'bad-schedule' })
         }
       }
 
@@ -553,6 +580,7 @@ export function createScheduler({
 
   /** Start polling; returns an idempotent stop function. */
   function start() {
+    if (disposed) return stop
     if (sweepTimer !== null) return stop
     sweepTimer = setInterval(() => {
       tick().catch((error) => logger?.error?.(`[im-cron] 调度循环异常：${errorText(error)}`))
@@ -564,6 +592,7 @@ export function createScheduler({
   }
 
   function stop() {
+    disposed = true
     if (sweepTimer !== null) {
       clearInterval(sweepTimer)
       sweepTimer = null
@@ -580,14 +609,19 @@ export function createScheduler({
    * @param {string} id
    */
   async function runNow(id, trigger = 'manual') {
+    if (disposed) return { ok: false, reason: 'disposed' }
     await ensureLoaded()
     const job = findJob(id)
     if (job === undefined) return { ok: false, reason: 'not-found' }
     if (!isRunnable(job)) return { ok: false, reason: job.state ?? (job.endedAt !== undefined ? 'ended' : 'disabled') }
     if (inFlight.has(id)) return { ok: false, reason: 'running' }
+    const stillWanted = () => {
+      const live = findJob(id)
+      return live !== undefined && isRunnable(live)
+    }
     const task = (async () => {
       try {
-        const { record, patch } = await runner.run({ job, occurrence: readNow(), trigger })
+        const { record, patch } = await runner.run({ job, occurrence: readNow(), trigger, stillWanted })
         const live = findJob(id)
         if (live !== undefined) patchJob(live, patch)
         return { ok: true, record }

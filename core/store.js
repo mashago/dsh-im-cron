@@ -48,6 +48,8 @@ export class Store {
     this.runsPath = join(dir, 'runs.jsonl')
     this.queue = Promise.resolve()
     this.corruptBackup = null
+    /** Set when `load()` served the state from `.bak`. */
+    this.restoredFromBackup = false
   }
 
   /** Create the state directory (idempotent; used so startup has an on-disk footprint). */
@@ -63,15 +65,16 @@ export class Store {
   }
 
   /**
-   * Read state, repairing a corrupt file by copying it aside.
-   * @returns {Promise<{ version: number, jobs: object[] }>}
+   * Parse one state file without side effects.
+   * @param {string} path
+   * @returns {Promise<{ state?: { version: number, jobs: object[] }, corrupt?: string, missing?: true }>}
    */
-  async load() {
+  async #read(path) {
     let raw
     try {
-      raw = await readFile(this.statePath, 'utf8')
+      raw = await readFile(path, 'utf8')
     } catch (error) {
-      if (error?.code === 'ENOENT') return { version: STATE_VERSION, jobs: [] }
+      if (error?.code === 'ENOENT') return { missing: true }
       throw error
     }
 
@@ -79,13 +82,9 @@ export class Store {
     try {
       parsed = JSON.parse(raw)
     } catch {
-      await this.#quarantine('unparseable JSON')
-      return { version: STATE_VERSION, jobs: [] }
+      return { corrupt: 'unparseable JSON' }
     }
-    if (!isRecord(parsed) || !Array.isArray(parsed.jobs)) {
-      await this.#quarantine('unexpected shape')
-      return { version: STATE_VERSION, jobs: [] }
-    }
+    if (!isRecord(parsed) || !Array.isArray(parsed.jobs)) return { corrupt: 'unexpected shape' }
 
     const jobs = []
     for (const candidate of parsed.jobs) {
@@ -96,18 +95,57 @@ export class Store {
       }
       jobs.push(job)
     }
-    return { version: Number.isSafeInteger(parsed.version) ? parsed.version : STATE_VERSION, jobs }
+    return { state: { version: Number.isSafeInteger(parsed.version) ? parsed.version : STATE_VERSION, jobs } }
+  }
+
+  /**
+   * Read state, repairing a corrupt file by moving it aside.
+   *
+   * The previous good file is the recovery material: a torn or hand-edited
+   * `state.json` used to start the plugin empty *and* let the next save copy the
+   * corrupt bytes over that backup, which destroyed both copies of every
+   * chat-created task. Now the backup is tried first and `#quarantine` renames
+   * the bad primary away so a later save cannot copy it.
+   * @returns {Promise<{ version: number, jobs: object[] }>}
+   */
+  async load() {
+    const primary = await this.#read(this.statePath)
+    if (primary.state !== undefined) return primary.state
+
+    if (primary.corrupt !== undefined) await this.#quarantine(primary.corrupt)
+
+    const backup = await this.#read(this.backupPath)
+    if (backup.state !== undefined) {
+      this.restoredFromBackup = true
+      this.logger?.warn?.(
+        `[im-cron] ${primary.corrupt !== undefined ? 'state.json 损坏' : 'state.json 缺失'}，`
+        + `已从 state.json.bak 恢复 ${backup.state.jobs.length} 个任务`,
+      )
+      return backup.state
+    }
+    if (backup.corrupt !== undefined) {
+      this.logger?.warn?.(`[im-cron] state.json.bak 也损坏（${backup.corrupt}），按空状态启动`)
+    }
+    return { version: STATE_VERSION, jobs: [] }
   }
 
   async #quarantine(reason) {
     const target = `${this.statePath}.corrupt-${timestampSlug(this.now())}`
     try {
-      await copyFile(this.statePath, target)
-      this.corruptBackup = target
-      this.logger?.warn?.(`[im-cron] state.json 损坏（${reason}），已备份到 ${target}，按空状态启动`)
+      // Move, do not copy: leaving the corrupt file in place lets the next save
+      // overwrite the good backup with it.
+      await rename(this.statePath, target)
     } catch (error) {
-      this.logger?.warn?.(`[im-cron] state.json 损坏（${reason}）且备份失败：${String(error)}`)
+      try {
+        await copyFile(this.statePath, target)
+        await rm(this.statePath, { force: true })
+      } catch (fallbackError) {
+        this.logger?.warn?.(`[im-cron] state.json 损坏（${reason}）且隔离失败：${String(fallbackError ?? error)}`)
+        return
+      }
     }
+    this.corruptBackup = target
+    this.logger?.warn?.(`[im-cron] state.json 损坏（${reason}），已备份到 ${target}`)
   }
 
   /**
@@ -121,11 +159,6 @@ export class Store {
     })
     return this.#enqueue(async () => {
       await mkdir(this.dir, { recursive: true })
-      try {
-        await copyFile(this.statePath, this.backupPath)
-      } catch (error) {
-        if (error?.code !== 'ENOENT') this.logger?.warn?.(`[im-cron] 备份 state.json 失败：${String(error)}`)
-      }
       const tmp = `${this.statePath}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
       const handle = await open(tmp, 'w')
       try {
@@ -133,6 +166,14 @@ export class Store {
         await handle.sync()
       } finally {
         await handle.close()
+      }
+      // Rotate the file that is on disk now into `.bak` instead of copying it:
+      // a rename can only move a complete file, so the backup can never hold a
+      // torn write or a corrupt primary.
+      try {
+        await rename(this.statePath, this.backupPath)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') this.logger?.warn?.(`[im-cron] 备份 state.json 失败：${String(error)}`)
       }
       try {
         await rename(tmp, this.statePath)

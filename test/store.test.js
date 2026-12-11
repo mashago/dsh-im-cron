@@ -86,3 +86,30 @@ test('store: a torn runs.jsonl line is skipped instead of failing the read', asy
   const runs = await store.readRuns({ limit: 10 })
   assert.equal(runs.length, 1)
 })
+test('store: a corrupt state file is recovered from .bak without destroying it', async () => {
+  const { dir, store } = await tempStore()
+  const keep = { jobs: [{ id: 'imc-keep', schedule: { kind: 'at', at: new Date().toISOString() }, payload: { kind: 'notify', text: 'a' } }] }
+  await store.save(keep)
+  await store.save({ jobs: [...keep.jobs, { id: 'imc-second', schedule: { kind: 'at', at: new Date().toISOString() }, payload: { kind: 'notify', text: 'b' } }] })
+  const backupBefore = await readFile(join(dir, 'state.json.bak'), 'utf8')
+  await writeFile(join(dir, 'state.json'), '{"version":1,"jobs":[{"i')
+
+  const recovered = await store.load()
+  assert.equal(store.restoredFromBackup, true)
+  assert.deepEqual(recovered.jobs.map((job) => job.id), ['imc-keep'])
+
+  // The first save after recovery must not copy the quarantine over the backup.
+  await store.save(recovered)
+  assert.equal(await readFile(join(dir, 'state.json.bak'), 'utf8'), backupBefore)
+})
+
+test('store: a missing state file falls back to the backup', async () => {
+  const { dir, store } = await tempStore()
+  const keep = { jobs: [{ id: 'imc-keep', schedule: { kind: 'at', at: new Date().toISOString() }, payload: { kind: 'notify', text: 'a' } }] }
+  await store.save(keep)
+  await store.save({ jobs: keep.jobs })
+  const { rm } = await import('node:fs/promises')
+  await rm(join(dir, 'state.json'))
+  const recovered = await store.load()
+  assert.deepEqual(recovered.jobs.map((job) => job.id), ['imc-keep'])
+})
