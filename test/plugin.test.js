@@ -804,3 +804,91 @@ test('apply: a plugin stopped before init finishes never runs a declared job', a
   assert.deepEqual(outcome.fired, [])
   assert.equal((await runtime.store.readRuns({ limit: 5 })).length, 0)
 })
+
+test('script grants: clearing the directory revokes a live grant', async () => {
+  const listeners = new Map()
+  const registrations = []
+  const releases = []
+  const ctx = {
+    on(name, handler) {
+      listeners.set(name, handler)
+      return () => listeners.delete(name)
+    },
+    get: (name) => (name === 'sandboxPolicy'
+      ? {
+        registerWritableRoot(session, dir) {
+          registrations.push(dir)
+          return () => releases.push(dir)
+        },
+      }
+      : undefined),
+  }
+  const channel = {
+    describeConversationSync: () => ({ chatType: 'dm' }),
+    describeConversation: async () => ({ chatType: 'dm' }),
+    describeTarget: async () => ({
+      botId: 'bot-1', targetId: 'cron-1', channel: 'qq', chatType: 'dm', botChatUid: 'bot-1:cron-1',
+    }),
+  }
+  let entry = { scriptDir: '/own-scripts' }
+  const targetSettings = { list: () => [entry], get: () => entry }
+  const grants = installScriptDirGrants(ctx, channel, targetSettings, null)
+
+  await listeners.get('session/event')({ id: 'session-1' }, { type: 'turn/start' })
+  assert.deepEqual(registrations, ['/own-scripts'])
+
+  // The page clears the directory: the next turn must hand the grant back
+  // instead of leaving it active until a restart.
+  entry = {}
+  await listeners.get('session/event')({ id: 'session-1' }, { type: 'turn/start' })
+  assert.deepEqual(releases, ['/own-scripts'])
+  grants.dispose()
+})
+
+test('apply: a declared command job resolves a bare script name in the workspace', async () => {
+  const dir = await tempDir()
+  await helloScript(dir)
+  const dshIm = fakeDshIm()
+  let nowMs = Date.parse('2026-11-20T01:00:00+08:00')
+  const ctx = fakeCtx({ service: dshIm.service })
+  const runtime = startPlugin(ctx, {
+    stateDir: dir,
+    pollSeconds: 30,
+    timezone: 'Asia/Shanghai',
+    jobs: [{
+      id: 'decl-rel',
+      name: '相对脚本',
+      schedule: { at: iso(nowMs + 60_000) },
+      payload: { kind: 'command', script: 'hello.sh' },
+      deliver: 'always',
+      target: { botId: 'bot-1', targetId: 'cron-1' },
+    }],
+  }, { now: () => new Date(nowMs) })
+
+  await runtime.ready
+  nowMs += 61_000
+  await runtime.scheduler.tick()
+  await runtime.scheduler.settle()
+  assert.equal(dshIm.sent.length, 1)
+  assert.equal(dshIm.sent[0].text, '任务输出')
+})
+
+test('apply: a declared command job outside the script directory is skipped', async () => {
+  const dir = await tempDir()
+  let nowMs = Date.parse('2026-11-20T01:00:00+08:00')
+  const ctx = fakeCtx()
+  const runtime = startPlugin(ctx, {
+    stateDir: dir,
+    timezone: 'Asia/Shanghai',
+    jobs: [{
+      id: 'decl-outside',
+      name: '越界脚本',
+      schedule: { at: iso(nowMs + 60_000) },
+      payload: { kind: 'command', script: '/bin/sh' },
+    }],
+  }, { now: () => new Date(nowMs) })
+
+  await runtime.ready
+  assert.equal(runtime.scheduler.listJobs().length, 0)
+  assert.match(ctx.loggerObj.lines.warn.join('\n'), /脚本不可用/u)
+})

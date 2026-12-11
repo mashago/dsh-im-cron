@@ -84,6 +84,14 @@ export const DEFAULT_CONFIG = Object.freeze({
   },
 })
 
+/** Expand a leading `~` against the user's home directory. */
+export function expandHomePath(value, home = homedir()) {
+  if (typeof value !== 'string') return value
+  if (value === '~') return home
+  if (value.startsWith('~/')) return join(home, value.slice(2))
+  return value
+}
+
 /** Resolve `$DSH_HOME` (or `~/.dsh`) without touching the filesystem. */
 export function resolveDshHome(env = process.env, home = homedir()) {
   const configured = env.DSH_HOME
@@ -257,12 +265,14 @@ export function parseConfig(raw = {}, { env = process.env, home = homedir() } = 
   }
 
   config.stateDir = config.stateDir
-    ? resolve(config.stateDir)
+    ? resolve(expandHomePath(config.stateDir, home))
     : join(resolveDshHome(env, home), 'im-cron')
 
   // The command payload runs a script from here. The plugin never creates the
   // directory: an absent directory simply means no script can be scheduled yet.
-  config.scriptDir = config.scriptDir ? resolve(config.scriptDir) : join(config.stateDir, 'workspace')
+  config.scriptDir = config.scriptDir
+    ? resolve(expandHomePath(config.scriptDir, home))
+    : join(config.stateDir, 'workspace')
   if (config.scriptDir === config.stateDir) {
     warnings.push(`scriptDir 不能等于 stateDir（${config.scriptDir}），已改用其下的 workspace 子目录`)
     config.scriptDir = join(config.stateDir, 'workspace')

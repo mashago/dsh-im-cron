@@ -14,6 +14,7 @@
  * why attribution needs the follow-up message identity.
  */
 import { randomUUID } from 'node:crypto'
+import { expandHomePath } from '../config.js'
 import { getAgentSettings } from '../agent-settings.js'
 import { botChatUidOf, mergeSettings } from '../target-settings.js'
 import { diag } from '../diag.js'
@@ -620,7 +621,9 @@ export function createAgentTurn({
   function taskFrom(job) {
     const task = job?.task !== null && typeof job?.task === 'object' ? job.task : {}
     return {
-      cwd: typeof task.cwd === 'string' && task.cwd !== '' ? task.cwd : (cwd ?? config.stateDir ?? process.cwd()),
+      cwd: typeof task.cwd === 'string' && task.cwd !== ''
+        ? expandHomePath(task.cwd)
+        : (cwd ?? config.stateDir ?? process.cwd()),
       sessionId: task.sessionId,
       agentPreset: task.agentPreset,
       runs: Number.isSafeInteger(task.runs) ? task.runs : 0,
@@ -643,7 +646,7 @@ export function createAgentTurn({
   /** Current settings resolved over whatever the job already froze. */
   function desiredConfig(task, settings = getAgentSettings()) {
     const desired = {
-      cwd: settings.cwd ?? task.cwd,
+      cwd: settings.cwd !== undefined ? expandHomePath(settings.cwd) : task.cwd,
       agentPreset: settings.agentPreset ?? task.agentPreset,
       provider: settings.provider,
       model: settings.model,

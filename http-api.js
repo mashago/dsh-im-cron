@@ -21,7 +21,9 @@ export const JOBS_ACTION_PATH = '/imcron/jobs/action'
 export const TARGETS_PATH = '/imcron/targets'
 export const TARGET_ACTION_PATH = '/imcron/targets/settings'
 
-const MAX_BODY_BYTES = 4096
+// Six settings fields accept 2000 characters each, plus a label;
+// 4096 bytes could never carry a full form.
+const MAX_BODY_BYTES = 16 * 1024
 
 /** Whether an admitted peer is the deployment owner. */
 function isOwner(peer) {
@@ -176,15 +178,16 @@ function registerRoutes(webServer, admit, service) {
       path,
       handler: async (req, res) => {
         if (req.method !== method) {
-          sendJson(res, 405, { ok: false, code: 'method-not-allowed' })
-          return
-        }
-        if (method === 'POST') {
+          // Admit before answering 405: an unauthenticated caller must not be
+          // able to tell a wrong method from a wrong path. A matching request
+          // keeps its existing single admission (the handler gates it).
           const denied = handlers.authorize(req)
           if (denied !== null) {
             sendJson(res, denied.status, denied.body)
             return
           }
+          sendJson(res, 405, { ok: false, code: 'method-not-allowed' })
+          return
         }
         let body
         if (method === 'POST') {

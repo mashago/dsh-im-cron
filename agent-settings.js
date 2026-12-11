@@ -12,6 +12,7 @@
  * run without a DSH restart.
  */
 import z from '@deepseek-ai/schemastery'
+import { expandHomePath } from './config.js'
 import { diag, INSTANCE } from './diag.js'
 
 export const name = 'im-cron-agent'
@@ -24,7 +25,7 @@ export const FIELDS = Object.freeze(['cwd', 'agentPreset', 'provider', 'model', 
 export const FALLBACK_PERMISSION_PRESETS = Object.freeze(['workspace-write', 'danger-full-access'])
 
 export const Config = z.object({
-  cwd: z.string().description('任务会话的工作目录；留空 = DSH 进程 cwd').volatile(),
+  cwd: z.string().description('任务会话的工作目录（支持 ~）；留空 = 插件状态目录').volatile(),
   agentPreset: z.string().description('任务会话的 preset；留空 = 部署默认').volatile(),
   provider: z.string().description('模型提供方，例如 deepseek-account；留空 = 跟随部署默认').volatile(),
   model: z.string().description('模型，例如 deepseek-flash；留空 = 跟随部署默认').volatile(),
@@ -51,7 +52,8 @@ export function normalizeAgentSettings(config = {}) {
   const out = {}
   for (const field of FIELDS) {
     const value = readField(config?.[field])
-    out[field] = typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+    const text = typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+    out[field] = field === 'cwd' && text !== undefined ? expandHomePath(text) : text
   }
   // Preset names live in the deployment's permission table, not here: an
   // unknown value is reported by the run, never silently dropped.

@@ -39,7 +39,7 @@ DSH 自带的 `schedule_*` 跑在会话里，答案是否推回聊天取决于 `
 
 ```text
 你（QQ）：每天早上 9 点提醒我写日报
-机器人：已建好 imc-98c61823，下次 11-23 09:00
+机器人：已建好 imc-3f7a19c2d84b6e01，下次 11-23 09:00
 
 —— 第二天 09:00 ——
 机器人：写日报 ✍️
@@ -243,7 +243,7 @@ dsh --profile web --dump-config | grep im-cron
 |---|---|---|
 | `channel` | `dshIm` | 渠道标识（当前仅 dsh-im） |
 | `stateDir` | `$DSH_HOME/im-cron` | 状态目录 |
-| `scriptDir` | `<stateDir>/workspace` | 脚本目录，见[脚本载荷](#脚本载荷)。**插件不创建它** |
+| `scriptDir` | `<stateDir>/workspace` | 脚本目录，见[脚本载荷](#脚本载荷)。**插件不创建它**；开头的 `~` 会展开成家目录 |
 | `timezone` | 宿主时区 | 排期解析 / 展示的默认时区 |
 | `pollSeconds` | `30` | 兜底扫描间隔（不是触发精度，见[调度精度](#调度精度)） |
 | `activeHours` | 空（全天） | 执行时间窗 `{start, end, timezone?}` |
@@ -253,7 +253,7 @@ dsh --profile web --dump-config | grep im-cron
 | `maxJobs` / `maxJobsPerTarget` | `500` / `50` | 任务容量上限 |
 | `allowChannels` | 全部已支持渠道 | 允许创建任务的渠道（`qq`、`feishu`、`weixin`、`dingtalk`、`wecom`） |
 | `allowGroup` | `false` | 是否允许群聊建任务（**群聊里脚本载荷一律禁用**）；插件页可即时切换 |
-| `jobs` | `[]` | 声明式任务，启动时按 id upsert（保留既有水位） |
+| `jobs` | `[]` | 声明式任务，启动时按 id upsert（保留既有水位）。`command` 载荷的 `script` 和 `imcron_run` 一样在 `scriptDir` 内解析；脚本不存在、没有执行权限或在目录外时，该条会被跳过并 warn |
 | `agent.enabled` | `true` | 探测不到 `sessionController` 时只禁用 `agent` 载荷 |
 | `agent.timeoutSeconds` | `900` | agent 回合的**软截止** |
 | `agent.stuckGraceSeconds` | 空（软截止 × 2） | agent 回合的**硬截止** |
@@ -416,7 +416,7 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
 | 共享 | `scriptDir`（默认 `<stateDir>/workspace`） | 只有 operator |
 | 每个聊天 | `<scriptDir>/<targetId>` | operator **和**该聊天的会话 |
 
-启用独立目录时会创建它并写入 `.imcron-target.json` 标记，同时给该聊天的会话注册一个「该子目录可写」的授权，于是写脚本不再弹审批。共享目录不授予任何权限。`imcron_run` 两个目录都接受、同名优先聊天自己的那份，并把验证通过的那个目录冻结进任务。注意 `command` 载荷**不经沙箱**：让某个聊天可写脚本目录，等于它的入站消息可以触达无沙箱执行。
+启用独立目录时会创建它并写入 `.imcron-target.json` 标记，同时给该聊天的会话注册一个「该子目录可写」的授权，于是写脚本不再弹审批；清空目录后，该授权会在这个会话的下一个回合被撤销。共享目录不授予任何权限。`imcron_run` 两个目录都接受、同名优先聊天自己的那份，并把验证通过的那个目录冻结进任务。注意 `command` 载荷**不经沙箱**：让某个聊天可写脚本目录，等于它的入站消息可以触达无沙箱执行。
 
 ---
 

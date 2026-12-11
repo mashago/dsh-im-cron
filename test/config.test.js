@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { getAgentSettings, setAgentSettings } from '../agent-settings.js'
 import { parseConfig } from '../config.js'
 
 const IO = { env: {}, home: '/tmp/imcron-test-home' }
@@ -104,4 +107,16 @@ test('config: a non-object config falls back and blocks pruning', () => {
   assert.equal(degraded, true)
   assert.equal(jobsTrusted, false)
   assert.match(warnings.join('\n'), /配置不是对象/u)
+})
+test('config: a leading ~ expands for stateDir, scriptDir and agent cwd', async () => {
+  const { config } = parseConfig(
+    { stateDir: '~/imcron', scriptDir: '~/scripts/imcron' },
+    { home: '/home/example' },
+  )
+  assert.equal(config.stateDir, '/home/example/imcron')
+  assert.equal(config.scriptDir, '/home/example/scripts/imcron')
+
+  setAgentSettings({ cwd: '~/work' })
+  assert.equal(getAgentSettings().cwd, join(homedir(), 'work'))
+  setAgentSettings({})
 })

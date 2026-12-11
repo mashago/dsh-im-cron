@@ -39,7 +39,7 @@ DSH's built-in `schedule_*` runs inside a session and only pushes the answer whe
 
 ```text
 You (QQ): remind me to write the daily report every morning at 9
-Bot: created imc-98c61823, next run 11-23 09:00
+Bot: created imc-3f7a19c2d84b6e01, next run 11-23 09:00
 
 —— next day 09:00 ——
 Bot: Daily report ✍️
@@ -244,7 +244,7 @@ Rules:
 |---|---|---|
 | `channel` | `dshIm` | channel id (only dsh-im today) |
 | `stateDir` | `$DSH_HOME/im-cron` | state directory |
-| `scriptDir` | `<stateDir>/workspace` | script directory, see [Script payload](#script-payload). **The plugin does not create it** |
+| `scriptDir` | `<stateDir>/workspace` | script directory, see [Script payload](#script-payload). **The plugin does not create it**. A leading `~` expands to the home directory |
 | `timezone` | host time zone | default zone for parsing / displaying schedules |
 | `pollSeconds` | `30` | fallback sweep interval (not trigger precision, see [Scheduling precision](#scheduling-precision)) |
 | `activeHours` | empty (all day) | execution window `{start, end, timezone?}` |
@@ -254,7 +254,7 @@ Rules:
 | `maxJobs` / `maxJobsPerTarget` | `500` / `50` | task count caps |
 | `allowChannels` | all supported channels | channels allowed to create tasks (`qq`, `feishu`, `weixin`, `dingtalk`, `wecom`) |
 | `allowGroup` | `false` | allow group-chat tasks (**script payloads are always disabled in groups**); toggled live from the Plugins page |
-| `jobs` | `[]` | declarative tasks, upserted by id at startup (existing water marks are kept) |
+| `jobs` | `[]` | declarative tasks, upserted by id at startup (existing water marks are kept). A `command` payload's `script` is resolved inside `scriptDir` exactly like `imcron_run`; an entry whose script is missing, not executable, or outside the directory is skipped with a warning |
 | `agent.enabled` | `true` | only the `agent` payload is disabled when `sessionController` is missing |
 | `agent.timeoutSeconds` | `900` | **soft deadline** of an agent turn |
 | `agent.stuckGraceSeconds` | empty (soft × 2) | **hard deadline** of an agent turn |
@@ -417,7 +417,7 @@ Script directories are per chat too:
 | shared | `scriptDir` (default `<stateDir>/workspace`) | operator only |
 | per chat | `<scriptDir>/<targetId>` | operator **and** that chat's session |
 
-Enabling a per-chat directory creates it with a `.imcron-target.json` marker and registers the chat's session as a writable root for that subtree, so writing scripts there stops asking for approval. The shared directory grants nothing. `imcron_run` accepts scripts from both, preferring the chat's own file, and freezes the directory that validated the script into the job. Note that `command` payloads run **without a sandbox**: letting a chat write a script directory means its inbound messages can reach unsandboxed execution.
+Enabling a per-chat directory creates it with a `.imcron-target.json` marker and registers the chat's session as a writable root for that subtree, so writing scripts there stops asking for approval. Clearing the directory revokes that grant on the session's next turn. The shared directory grants nothing. `imcron_run` accepts scripts from both, preferring the chat's own file, and freezes the directory that validated the script into the job. Note that `command` payloads run **without a sandbox**: letting a chat write a script directory means its inbound messages can reach unsandboxed execution.
 
 ---
 

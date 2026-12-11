@@ -118,11 +118,11 @@ test('jobs view: rows carry the raw flags the client groups by', async () => {
   assert.equal(byId.get('imc-a').payloadPreview, 'x')
   assert.equal(byId.get('imc-a').lastDurationMs, 1234)
 
-  assert.equal(byId.get('imc-b').nextRunAt, '')
+  assert.equal(byId.get('imc-b').nextRunAt, undefined)
   assert.equal(byId.get('imc-c').ended, true)
-  assert.equal(byId.get('imc-c').nextRunAt, '')
+  assert.equal(byId.get('imc-c').nextRunAt, undefined)
   assert.equal(byId.get('imc-d').state, 'needs-rebind')
-  assert.equal(byId.get('imc-d').nextRunAt, '')
+  assert.equal(byId.get('imc-d').nextRunAt, undefined)
 })
 
 test('jobs view: pause and resume toggle the flag; delete removes', async () => {
@@ -463,4 +463,33 @@ test('jobs view: an initialised target shows the label saved on the settings pag
   assert.equal(rows[0].target.label, '我的私聊')
   // The job name stays available where it belongs.
   assert.equal(rows[0].name, '早报')
+})
+
+test('jobs api: a full form fits, and an unauthenticated caller cannot probe methods', async () => {
+  const webServer = fakeWebServer()
+  const connection = fakeConnection(admitOwner)
+  const service = makeService([job()])
+  const ctx = {
+    get: (name) => (name === 'webServer' ? webServer : name === 'connection' ? connection : undefined),
+  }
+  installJobsRoutes({ ctx, service })
+
+  // Six 2000-character fields overflowed the old 4096-byte cap.
+  const body = {
+    action: 'save',
+    botId: 'bot-1',
+    targetId: 'cron-a',
+    settings: { cwd: 'x'.repeat(1500), model: 'y'.repeat(1500) },
+  }
+  const saved = await call(webServer.routes[3], { method: 'POST', body })
+  assert.equal(saved.status, 200)
+
+  const anonymous = fakeWebServer()
+  const anonCtx = {
+    get: (name) => (name === 'webServer' ? anonymous : name === 'connection' ? fakeConnection(admitAnonymous) : undefined),
+  }
+  installJobsRoutes({ ctx: anonCtx, service })
+  const wrongMethod = await call(anonymous.routes[0], { method: 'POST' })
+  assert.equal(wrongMethod.status, 401)
+  assert.equal(wrongMethod.json.code, 'unauthorized')
 })

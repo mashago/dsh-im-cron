@@ -323,16 +323,36 @@ function createToolRuntime(ctx) {
   }
 
   function newId() {
-    return `imc-${randomBytes(4).toString('hex')}`
+    return `imc-${randomBytes(8).toString('hex')}`
+  }
+
+  /** An id no live job holds; 64 random bits make a collision vanishingly rare. */
+  function uniqueId(im) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const id = newId()
+      if (im.scheduler.getJob(id) === undefined) return id
+    }
+    throw new ToolError('id-collision', '无法生成唯一任务 id，请重试')
+  }
+
+  /**
+   * A name that is safe to print: control characters would reach the operator's
+   * terminal through `cli.js list` (ANSI escapes, OSC-52 clipboard writes).
+   */
+  function cleanName(value) {
+    return String(value ?? '')
+      .replace(/[\u0000-\u001f\u007f-\u009f]/gu, ' ')
+      .replace(/\s+/gu, ' ')
+      .trim()
   }
 
   function defaultName(payload) {
-    if (payload.kind === 'notify') return String(payload.text ?? '').slice(0, 24) || '提醒'
+    if (payload.kind === 'notify') return cleanName(String(payload.text ?? '').slice(0, 24)) || '提醒'
     if (payload.kind === 'command') {
       const script = typeof payload.script === 'string' ? payload.script : ''
-      return `脚本 ${script.split('/').pop() || '未命名'}`.slice(0, 24)
+      return cleanName(`脚本 ${script.split('/').pop() || '未命名'}`.slice(0, 24)) || '脚本任务'
     }
-    return String(payload.prompt ?? '').slice(0, 24) || '定时任务'
+    return cleanName(String(payload.prompt ?? '').slice(0, 24)) || '定时任务'
   }
 
   function jobCount(im) {
@@ -396,7 +416,7 @@ function createToolRuntime(ctx) {
 
     const now = new Date()
     const job = {
-      id: newId(),
+      id: uniqueId(im),
       name,
       target: {
         botId: target.botId,

@@ -149,7 +149,7 @@ test('tools: remind creates a notify job bound to the private chat address', asy
   const { call, scheduler, dshIm } = await harness()
   const result = await call('imcron_remind', { text: '写日报', cron: '0 9 * * *' })
   assert.equal(result.ok, true)
-  assert.match(result.id, /^imc-[0-9a-f]{8}$/u)
+  assert.match(result.id, /^imc-[0-9a-f]{16}$/u)
   assert.equal(result.next3.length, 3)
   assert.equal(dshIm.calls.createTarget.length, 1)
   assert.deepEqual(dshIm.calls.createTarget[0].target.route, { userOpenId: 'OPENID-1' })
@@ -837,4 +837,12 @@ test('tools: a group rejection names the layer that disabled it', async () => {
     call('imcron_remind', { text: '组内提醒', cron: '0 9 * * *' }),
     (error) => error.code === 'group-disabled' && /会话设置/.test(error.message),
   )
+})
+
+test('tools: a reminder name never carries terminal control characters', async () => {
+  const { call, scheduler } = await harness()
+  const created = await call('imcron_remind', { text: 'hi\u001b]0;pwned\u0007there', cron: '* * * * *' })
+  const name = scheduler.getJob(created.id).name
+  assert.ok(!/[\u0000-\u001f\u007f-\u009f]/u.test(name), JSON.stringify(name))
+  assert.match(name, /hi.*there/u)
 })

@@ -57,13 +57,15 @@ function describeSafely(schedule, timezone) {
 
 function rowOf(job, last, now, timezone, savedLabel = '') {
   const target = job.target ?? {}
+  // An empty string is not "missing": the page would render a dangling「下次」.
+  const nextRunAt = nextRunOf(job, timezone)
   return {
     id: job.id,
     name: job.name ?? '',
     payloadKind: job.payload?.kind ?? 'unknown',
     deliver: job.deliver ?? 'always',
     schedule: describeSafely(job.schedule, timezone),
-    nextRunAt: nextRunOf(job, timezone),
+    ...(nextRunAt === '' ? {} : { nextRunAt }),
     target: {
       channel: typeof target.channel === 'string' ? target.channel : '',
       targetId: typeof target.targetId === 'string' ? target.targetId : '',

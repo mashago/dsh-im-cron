@@ -12,6 +12,7 @@ import { Store } from './core/store.js'
 import { createJobRunner } from './core/job.js'
 import { createScheduler } from './core/scheduler.js'
 import { parseSchedule } from './core/schedule.js'
+import { resolveScriptPath } from './core/scripts.js'
 import { backendFor } from './channel/index.js'
 import { createAgentTurn } from './core/agent-turn.js'
 import { TargetSettings, allowGroupOf, botChatUidOf } from './target-settings.js'
@@ -311,7 +312,12 @@ export function installScriptDirGrants(ctx, channel, targetSettings, logger) {
     const key = botChatUidOf(target)
     if (key === null) return false
     const dir = targetSettings.get(key)?.scriptDir
-    if (typeof dir !== 'string' || dir === '') return false
+    if (typeof dir !== 'string' || dir === '') {
+      // Clearing the setting (or deleting the entry) must also drop a grant this
+      // session already holds, or the write permission survives until a restart.
+      release(sessionId)
+      return false
+    }
 
     const current = grants.get(sessionId)
     if (current !== undefined && current.dir === dir) return true
@@ -377,7 +383,21 @@ export async function applyDeclaredJobs(scheduler, config, logger, now = new Dat
     const id = decl.id ?? declarationId(decl)
     applied.add(id)
     const existing = scheduler.getJob(id)
-    const payload = decl.payload ?? {}
+    let payload = decl.payload ?? {}
+    if (payload.kind === 'command') {
+      // The config is operator-authored, but it must still obey the same rule as
+      // `imcron_run`: an existing executable inside the script directory. A bare
+      // name used to spawn through PATH and fail with ENOENT, and an absolute
+      // path outside the directory used to run unchecked.
+      try {
+        const script = await resolveScriptPath(config.scriptDir, payload.script)
+        payload = { ...payload, script, scriptRoot: config.scriptDir }
+      } catch (error) {
+        invalid = true
+        logger?.warn?.(`[im-cron] 声明任务 "${decl.name ?? '?'}" 的脚本不可用，已跳过：${error?.message ?? error}`)
+        continue
+      }
+    }
     const job = {
       id,
       name: decl.name ?? id,
