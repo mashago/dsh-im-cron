@@ -329,7 +329,7 @@ chmod +x ~/.dsh/im-cron/workspace/stock-report.sh
 | 环境变量 | `IMCRON_JOB`、`IMCRON_OCCURRENCE` |
 | 超时 | 任务 `timeoutSeconds`，否则 `defaultTimeoutSeconds` |
 | 成功判定 | exit 0 |
-| 投递内容 | stdout；stdout 为空则 stderr；失败时带 exit 码 + stderr 尾部 15 行 |
+| 投递内容 | stdout（脚本打了东西才发）；成功但没有任何输出就不发；失败时带 exit 码 + stderr 尾部 15 行 |
 
 ---
 
@@ -337,11 +337,13 @@ chmod +x ~/.dsh/im-cron/workspace/stock-report.sh
 
 | `deliver` | 成功 | 失败 |
 |---|---|---|
-| `always` | 发结果；结果为空则发 `✅ <任务> 完成（无输出）` | 发 `⚠️ <任务> failed` + 摘要 |
+| `always` | 发结果；`command` 没有输出就不发（记录里 `deliver.status: skipped`、`reason: no-output`）；`agent` 答案为空则发 `✅ <任务> 完成（无输出）` | 发 `⚠️ <任务> failed` + 摘要 |
 | `on-failure` | 不发 | 同上 |
 | `never` | 不发 | 不发（只写 `runs.jsonl`） |
 
 默认值：`notify` → `always`，`command` → `on-failure`，`agent` → `always`。
+
+不发也会留痕：没发的运行照样写 `runs.jsonl`；`always` / `on-failure` 下失败信息永远会推。
 
 dsh-im 没有 `retryable` 标记，按错误码判定：
 
@@ -482,7 +484,7 @@ $DSH_HOME/im-cron/
 
 - 写入是 `tmp → fsync → rename`。
 - `state.json` 损坏时复制成 `state.json.corrupt-<时间戳>`，**按空状态启动**，DSH 不受影响。
-- `runs.jsonl` 字段：`at`、`jobId`、`mode`、`occurrence`、`trigger`、`durationMs`、`result{kind,exit?,reason?}`、`deliver{status,attempts?,error?}`、`sessionId?`、`turn?`、`textTail?`。
+- `runs.jsonl` 字段：`at`、`jobId`、`mode`、`occurrence`、`trigger`、`durationMs`、`result{kind,exit?,reason?}`、`deliver{status,attempts?,error?,reason?}`、`sessionId?`、`turn?`、`textTail?`。
 
 ### 幂等
 

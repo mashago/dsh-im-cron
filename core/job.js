@@ -51,8 +51,9 @@ function buildCommandText(job, outcome) {
   if (outcome.spawnError !== undefined || outcome.timedOut || outcome.exitCode !== 0) {
     return formatCommandFailure(job, outcome)
   }
-  const stdout = String(outcome.stdout ?? '').trim()
-  return stdout === '' ? successText(job) : stdout
+  // A successful script that printed nothing has nothing to report: silence is
+  // the normal result of a monitor, so there is no text to invent here.
+  return String(outcome.stdout ?? '').trim()
 }
 
 function defaultSleep(ms) {
@@ -215,7 +216,9 @@ export function createJobRunner({
       patch.state = 'invalid'
     }
 
-    if (ok && text.trim() === '' && mode !== 'notify') text = successText(job)
+    // Only an empty agent answer gets the completion notice. A command that
+    // printed nothing keeps empty text on purpose: nothing to deliver.
+    if (ok && text.trim() === '' && mode === 'agent') text = successText(job)
     if (!ok && String(text).trim() === '') {
       text = `⚠️ ${jobLabel(job)} failed（${result.reason ?? 'unknown'}）`
     }
@@ -233,13 +236,17 @@ export function createJobRunner({
     if (turn !== undefined) record.turn = turn
 
     let delivered = false
-    if (shouldDeliver(job, ok)) {
+    if (!shouldDeliver(job, ok)) {
+      record.deliver = { status: 'skipped' }
+    } else if (ok && text.trim() === '') {
+      // Silence is the intended result, not a failed delivery: the run still
+      // lands in `runs.jsonl` with the reason it sent nothing.
+      record.deliver = { status: 'skipped', reason: 'no-output' }
+    } else {
       const delivery = await deliverWithPolicy(send, job, text, { sleep, logger })
       record.deliver = { status: delivery.status, ...(delivery.error === undefined ? {} : { error: delivery.error }), attempts: delivery.attempts }
       delivered = delivery.status === 'sent'
       if (delivery.status === 'failed' && delivery.code === 'target-invalid') patch.state = 'needs-rebind'
-    } else {
-      record.deliver = { status: 'skipped' }
     }
 
     record.textTail = clip(text, TEXT_TAIL_CHARS)

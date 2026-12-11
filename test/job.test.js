@@ -25,6 +25,7 @@ async function setup(overrides = {}) {
     echo: await script('echo.sh', 'printf hello'),
     fail: await script('fail.sh', 'printf "boom\\nline2" >&2; exit 2'),
     empty: await script('empty.sh', 'true'),
+    quietFail: await script('quiet-fail.sh', 'exit 3'),
     slow: await script('slow.sh', 'sleep 5'),
   }
   const { config } = parseConfig({ stateDir: dir, ...overrides })
@@ -92,10 +93,32 @@ test('job: command success delivers stdout', async () => {
   assert.equal(sent[0].text, 'hello')
 })
 
-test('job: command success with empty output sends the completion line', async () => {
+test('job: a command that printed nothing sends nothing and records why', async () => {
+  const { runner, sent, store, paths } = await setup()
+  const { record } = await runner.run({
+    job: job({ payload: { kind: 'command', script: paths.empty }, deliver: 'always' }),
+    occurrence: NOW,
+  })
+  assert.equal(record.result.kind, 'ok')
+  assert.deepEqual(sent, [])
+  assert.deepEqual(record.deliver, { status: 'skipped', reason: 'no-output' })
+  const runs = await store.readRuns({ limit: 5 })
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].deliver.reason, 'no-output')
+  assert.equal(runs[0].textTail, '')
+})
+
+test('job: a quiet command failure is delivered anyway', async () => {
   const { runner, sent, paths } = await setup()
-  await runner.run({ job: job({ payload: { kind: 'command', script: paths.empty }, deliver: 'always' }), occurrence: NOW })
-  assert.equal(sent[0].text, '✅ 测试任务 完成（无输出）')
+  const { record } = await runner.run({
+    job: job({ payload: { kind: 'command', script: paths.quietFail }, deliver: 'always' }),
+    occurrence: NOW,
+  })
+  assert.equal(record.result.kind, 'failed')
+  assert.equal(record.result.exit, 3)
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].text, /exit 3/u)
+  assert.equal(record.deliver.status, 'sent')
 })
 
 test('job: command failure sends exit code and stderr tail under on-failure', async () => {

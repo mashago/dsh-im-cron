@@ -330,7 +330,7 @@ Run conventions:
 | Environment | `IMCRON_JOB`, `IMCRON_OCCURRENCE` |
 | Timeout | the task's `timeoutSeconds`, else `defaultTimeoutSeconds` |
 | Success | exit 0 |
-| Delivered | stdout; stderr when stdout is empty; on failure the exit code + the last 15 lines of stderr |
+| Delivered | stdout, when the script printed something; a successful run that printed nothing sends nothing; on failure the exit code + the last 15 lines of stderr |
 
 ---
 
@@ -338,11 +338,13 @@ Run conventions:
 
 | `deliver` | Success | Failure |
 |---|---|---|
-| `always` | send the result; when empty send `✅ <task> finished (no output)` | send `⚠️ <task> failed` + digest |
+| `always` | send the result; a `command` that printed nothing sends nothing (the run records `deliver.status: skipped`, `reason: no-output`); an empty `agent` answer sends `✅ <task> finished (no output)` | send `⚠️ <task> failed` + digest |
 | `on-failure` | send nothing | same as above |
 | `never` | send nothing | send nothing (only `runs.jsonl`) |
 
 Defaults: `notify` → `always`, `command` → `on-failure`, `agent` → `always`.
+
+Silence is never silent: a run that sent nothing still lands in `runs.jsonl`, and failure output is always delivered under `always` / `on-failure`.
 
 dsh-im has no `retryable` flag; error codes drive the decision:
 
@@ -485,7 +487,7 @@ $DSH_HOME/im-cron/
 
 - Writes are `tmp → fsync → rename`.
 - A corrupt `state.json` is copied to `state.json.corrupt-<timestamp>` and the plugin **starts empty**; DSH is unaffected.
-- `runs.jsonl` fields: `at`, `jobId`, `mode`, `occurrence`, `trigger`, `durationMs`, `result{kind,exit?,reason?}`, `deliver{status,attempts?,error?}`, `sessionId?`, `turn?`, `textTail?`.
+- `runs.jsonl` fields: `at`, `jobId`, `mode`, `occurrence`, `trigger`, `durationMs`, `result{kind,exit?,reason?}`, `deliver{status,attempts?,error?,reason?}`, `sessionId?`, `turn?`, `textTail?`.
 
 ### Idempotency
 

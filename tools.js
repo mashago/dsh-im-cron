@@ -509,7 +509,9 @@ function createToolRuntime(ctx) {
     description: 'Spawn a script at the scheduled time and report its output to this chat. '
       + 'No model turn and no shell string: name ONE executable script that already lives in the plugin workspace directory. '
       + 'The script runs with that directory as its cwd and receives IMCRON_JOB and IMCRON_OCCURRENCE in its environment. '
-      + 'Exit 0 with output is delivered; a non-zero exit is reported as a failure. '
+      + 'With notify:"always", a successful run that printed something delivers that output and a successful run that printed '
+      + 'nothing stays silent (the run is still recorded). That is the pattern for a monitor: the script prints only when it has '
+      + 'something to report. A non-zero exit, a timeout, or a failed spawn is reported as a failure. '
       + 'Use notify:"never" when the output is not needed. '
       + 'Do NOT use it for reminders (imcron_remind) or for anything that needs a model (imcron_ask). '
       + 'Command tasks are not available in group chats.',
@@ -539,7 +541,7 @@ function createToolRuntime(ctx) {
         every: EVERY_SCHEMA,
         timezone: TIMEZONE_SCHEMA,
         maxRuns: MAX_RUNS_SCHEMA,
-        notify: { type: 'string', enum: ['always', 'on-failure', 'never'], description: 'Defaults to on-failure.' },
+        notify: { type: 'string', enum: ['always', 'on-failure', 'never'], description: 'Defaults to on-failure, which sends nothing when the script succeeds. Use "always" to push the script output, which also stays silent when the script printed nothing.' },
       },
       required: ['script'],
       additionalProperties: false,
