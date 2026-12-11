@@ -441,13 +441,32 @@ test('agent settings: a changed cwd rebuilds the task session on the next run', 
   setAgentSettings({})
 })
 
-test('agent sessions: cwd defaults to the plugin state directory', async () => {
+test('agent sessions: cwd defaults to a folder of its own, never the state root', async () => {
   const harness = createHarness()
   const runtime = harness.runtime()
   const result = await runtime.runTurn(job({ task: { sessionId: undefined, runs: 0 } }), { prompt: 'x' })
   assert.equal(result.ok, true)
+  // The state directory is the writable root under workspace-write, so a task
+  // must not work there: it gets <stateDir>/agent instead.
+  assert.equal(harness.created[0].cwd, '/tmp/imcron-state/agent')
+  assert.equal(result.task.config.cwd, '/tmp/imcron-state/agent')
+})
+
+test('agent sessions: a task frozen on the old state-directory default migrates once', async () => {
+  // The old default, frozen into an existing task's config.
+  const harness = createHarness()
+  setAgentSettings({ cwd: '/tmp/imcron-state' })
+  const runtime = harness.runtime()
+  const first = await runtime.runTurn(job({ task: { sessionId: undefined, runs: 0 } }), { prompt: 'one' })
   assert.equal(harness.created[0].cwd, '/tmp/imcron-state')
-  assert.equal(result.task.config.cwd, '/tmp/imcron-state')
+
+  // With no explicit setting, the old frozen default must move to agent/.
+  setAgentSettings({})
+  const second = await runtime.runTurn(job({ task: first.task }), { prompt: 'two' })
+  assert.equal(harness.created.length, 2)
+  assert.equal(harness.created[1].cwd, '/tmp/imcron-state/agent')
+  assert.equal(second.task.config.cwd, '/tmp/imcron-state/agent')
+  assert.notEqual(second.sessionId, first.sessionId)
 })
 
 test('agent settings: an unchanged config keeps the same session', async () => {

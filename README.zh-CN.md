@@ -355,7 +355,7 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
 
 ## `agent` 载荷
 
-- 一条任务一个**任务专用会话**：首跑 `sessionController.create({cwd, agentPreset})`（配了模型路由就用 `agent.model.select` 把它 pin 到该 Agent 上，先经 `llm.resolveCallConfig` 校验），之后 `resolveAgent` 复用；改模型/强度时只原地重设，不重建。cwd 默认是插件状态目录（`$DSH_HOME/im-cron`）；要换就在 agent 任务会话设置里填 `cwd`。
+- 一条任务一个**任务专用会话**：首跑 `sessionController.create({cwd, agentPreset})`（配了模型路由就用 `agent.model.select` 把它 pin 到该 Agent 上，先经 `llm.resolveCallConfig` 校验），之后 `resolveAgent` 复用；改模型/强度时只原地重设，不重建。cwd 默认是 `$DSH_HOME/im-cron/agent` —— 它必须有自己的目录，因为在 `workspace-write` 下会话的 cwd 就是可写根，任务绝不该能改写插件的状态文件和共享脚本。老版本冻结成状态目录的任务会在下一次运行时自动迁移。要换就在 agent 任务会话设置里填 `cwd`。
 - 会话**不绑定聊天** → 渠道不会镜像它 → 答案只在插件 `send` 时出现**一次**。
 - 回合归属靠我们那条 `followup` 的 message id：`turn/start` 只带 `{turn}`，`user/message` 命中我们的 id 才认领，`turn/end` 同 turn 收尾。
 - **两段式超时**：软截止只记日志、继续等；硬截止仍未结束才 `cancel({kind:'user'})` 并记 `failed/stuck`。软硬之间完成的回合照常投递真实答案。

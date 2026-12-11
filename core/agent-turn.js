@@ -14,6 +14,7 @@
  * why attribution needs the follow-up message identity.
  */
 import { randomUUID } from 'node:crypto'
+import { join, resolve } from 'node:path'
 import { expandHomePath } from '../config.js'
 import { getAgentSettings } from '../agent-settings.js'
 import { botChatUidOf, mergeSettings } from '../target-settings.js'
@@ -149,7 +150,7 @@ function sameStructuralConfig(previous, next, { fallbackPreset = null, requested
  *   logger?: object,
  *   now?: () => Date,
  *   subscribe?: ((handler: (session: object, event: object) => void) => (() => void)) | null,
- *   cwd?: string, // explicit override; otherwise the plugin state directory
+ *   cwd?: string, // explicit override; otherwise `<stateDir>/agent`
  *   pollMs?: number,
  *   targetSettings?: object | null, // per-target overrides; null = global only
  * }} deps
@@ -618,12 +619,33 @@ export function createAgentTurn({
     }
   }
 
+  /**
+   * Where a task session works when nothing else says otherwise.
+   *
+   * Its own folder, never the state root: under `workspace-write` the session's
+   * cwd *is* the writable root, so pointing it at the state directory would let
+   * an agent turn rewrite `state.json`, `targets.json` and the shared scripts.
+   */
+  function defaultTaskCwd() {
+    if (typeof cwd === 'string' && cwd !== '') return cwd
+    if (typeof config.stateDir === 'string' && config.stateDir !== '') return join(config.stateDir, 'agent')
+    return process.cwd()
+  }
+
+  /** 0.3.3 froze the state directory as the default; such a task migrates once. */
+  function isLegacyDefaultCwd(value) {
+    if (typeof value !== 'string' || value === '') return false
+    const stateDir = config.stateDir
+    if (typeof stateDir !== 'string' || stateDir === '') return false
+    return resolve(expandHomePath(value)) === resolve(expandHomePath(stateDir))
+  }
+
   function taskFrom(job) {
     const task = job?.task !== null && typeof job?.task === 'object' ? job.task : {}
     return {
       cwd: typeof task.cwd === 'string' && task.cwd !== ''
         ? expandHomePath(task.cwd)
-        : (cwd ?? config.stateDir ?? process.cwd()),
+        : defaultTaskCwd(),
       sessionId: task.sessionId,
       agentPreset: task.agentPreset,
       runs: Number.isSafeInteger(task.runs) ? task.runs : 0,
@@ -645,8 +667,13 @@ export function createAgentTurn({
 
   /** Current settings resolved over whatever the job already froze. */
   function desiredConfig(task, settings = getAgentSettings()) {
+    // An explicit setting always wins, even when it names the state directory.
+    const configured = settings.cwd !== undefined ? expandHomePath(settings.cwd) : undefined
+    // A task frozen on the old default moves to its own folder once, which also
+    // rebuilds the session so the old (over-broad) writable root is dropped.
+    const migrated = configured === undefined && isLegacyDefaultCwd(task.cwd) ? defaultTaskCwd() : undefined
     const desired = {
-      cwd: settings.cwd !== undefined ? expandHomePath(settings.cwd) : task.cwd,
+      cwd: configured ?? migrated ?? task.cwd,
       agentPreset: settings.agentPreset ?? task.agentPreset,
       provider: settings.provider,
       model: settings.model,

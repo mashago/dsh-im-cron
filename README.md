@@ -356,7 +356,7 @@ A slot missed while DSH was down or the host was asleep is **skipped**, and only
 
 ## The `agent` payload
 
-- One task, one **dedicated task session**: the first run calls `sessionController.create({cwd, agentPreset})` (then pins the configured model on that Agent via `agent.model.select`, validated by `llm.resolveCallConfig`); later runs reuse it via `resolveAgent`, re-pinning only the model/effort when you change it. cwd defaults to the plugin state directory (`$DSH_HOME/im-cron`); set `cwd` on the agent-session row to change it.
+- One task, one **dedicated task session**: the first run calls `sessionController.create({cwd, agentPreset})` (then pins the configured model on that Agent via `agent.model.select`, validated by `llm.resolveCallConfig`); later runs reuse it via `resolveAgent`, re-pinning only the model/effort when you change it. cwd defaults to `$DSH_HOME/im-cron/agent` — a folder of its own, because the session's cwd *is* the writable root under `workspace-write`, and a task must never be able to rewrite the plugin's state files or its shared scripts. A task frozen on the old default (the state directory itself) migrates on its next run. Set `cwd` on the agent-session row to change it.
 - The session is **not bound to a chat** → the channel never mirrors it → the answer appears **once**, when the plugin sends it.
 - Turn ownership follows the message id of our `followup`: `turn/start` carries only `{turn}`; a matching `user/message` claims it; `turn/end` for that turn closes it.
 - **Two-stage timeout**: the soft deadline only logs and keeps waiting; only the hard deadline cancels the turn and records `failed/stuck`. A turn finishing between the two still delivers its answer.
