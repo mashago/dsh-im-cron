@@ -341,7 +341,9 @@ chmod +x ~/.dsh/im-cron/workspace/stock-report.sh
 | `on-failure` | 不发 | 同上 |
 | `never` | 不发 | 不发（只写 `runs.jsonl`） |
 
-默认值：`notify` → `always`，`command` → `on-failure`，`agent` → `always`。
+默认值：`notify` → `always`，`command` → `always`，`agent` → `always`。
+
+`on-failure` 用于「只在出错时叫我」：它同时会丢掉成功那次打印的内容（哪怕脚本打了告警但 exit 0）。
 
 不发也会留痕：没发的运行照样写 `runs.jsonl`；`always` / `on-failure` 下失败信息永远会推。
 

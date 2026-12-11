@@ -92,11 +92,6 @@ function declarationId(decl) {
   return `decl-${digest.slice(0, 10)}`
 }
 
-function defaultDeliver(kind) {
-  if (kind === 'command') return 'on-failure'
-  return 'always'
-}
-
 /**
  * Resolve the dsh-im service on demand.
  *
@@ -388,7 +383,7 @@ export async function applyDeclaredJobs(scheduler, config, logger, now = new Dat
       name: decl.name ?? id,
       schedule,
       payload,
-      deliver: decl.deliver ?? defaultDeliver(payload.kind),
+      deliver: decl.deliver ?? 'always',
       enabled: decl.enabled !== false,
       createdAt: existing?.createdAt ?? now.toISOString(),
       declared: true,

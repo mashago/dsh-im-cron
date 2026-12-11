@@ -260,7 +260,7 @@ test('tools: run freezes the resolved script path and refuses anything outside t
   // The stored path is absolute, so a later run cannot depend on the caller's cwd.
   assert.equal(job.payload.script, join(await realpath(dir), 'workspace', 'echo.sh'))
   const defaulted = await call('imcron_run', { script: 'echo.sh', cron: '0 3 * * *' })
-  assert.equal(scheduler.getJob(defaulted.id).deliver, 'on-failure')
+  assert.equal(scheduler.getJob(defaulted.id).deliver, 'always')
 })
 
 test('tools: run refuses a non-executable script', async () => {

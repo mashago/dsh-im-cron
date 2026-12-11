@@ -342,7 +342,9 @@ Run conventions:
 | `on-failure` | send nothing | same as above |
 | `never` | send nothing | send nothing (only `runs.jsonl`) |
 
-Defaults: `notify` → `always`, `command` → `on-failure`, `agent` → `always`.
+Defaults: `notify` → `always`, `command` → `always`, `agent` → `always`.
+
+`on-failure` is for a failure-only alert: it also drops a successful run's output, even when the script printed a warning and exited 0.
 
 Silence is never silent: a run that sent nothing still lands in `runs.jsonl`, and failure output is always delivered under `always` / `on-failure`.
 

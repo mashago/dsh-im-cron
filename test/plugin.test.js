@@ -114,7 +114,7 @@ test('apply: a declared command job fires and pushes through dshIm', async () =>
       name: '问候',
       schedule: { at: iso(nowMs + 60_000) },
       payload: { kind: 'command', script: await helloScript(dir) },
-      deliver: 'always',
+      // No `deliver`: a declared command job must push by default.
       target: { botId: 'bot-1', targetId: 'cron-1' },
     }],
   }, { now: clock })
@@ -155,6 +155,10 @@ test('apply: without dshIm the plugin still runs commands and records skipped de
       name: '问候',
       schedule: { at: iso(nowMs + 60_000) },
       payload: { kind: 'command', script: await helloScript(dir) },
+      // Explicit so this stays about "the command ran without dshIm": under the
+      // default `always` a successful run with output would probe the missing
+      // channel and sit out the 5s/30s backoff (covered in job tests).
+      deliver: 'on-failure',
     }],
   }, { now: () => new Date(nowMs) })
 
