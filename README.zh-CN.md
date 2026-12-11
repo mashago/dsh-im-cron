@@ -78,12 +78,12 @@ DSH 自带的 `schedule_*` 跑在会话里，答案是否推回聊天取决于 `
 | 渠道 | 私聊 | 群聊 | route 键 | 状态 |
 |---|---|---|---|---|
 | `qq` | ✅ | ✅ | `userOpenId` / `groupOpenId` | 真机实测 |
-| `feishu` | ✅ | — | `openId` | 结构支持；群聊与话题拒绝 |
+| `feishu` | ✅ | ✅ | `openId` / `chatId` | 结构支持；话题（thread）拒绝 |
 | `weixin` | ✅ | — | `toUserId` | 结构支持；dsh-im 没有群聊 route |
 | `dingtalk` | ✅ | ✅ | `userId` / `openConversationId` | 结构支持 |
 | `wecom` | ✅ | ✅ | `chatId`（两者相同） | 结构支持 |
 
-`allowChannels` 默认包含这五个渠道。渠道本身还需要 dsh-im 里有活跃的机器人；这个列表只控制哪里允许创建任务。私聊地址取 `senderId`（wecom 同时把 `chatId` 设成同一个 id）；群聊地址取 `chatId`。飞书群聊/话题（`channel-unsupported` / `thread-unsupported`）、weixin 群聊，以及其他 dsh-im 渠道（`slack`、`telegram` 等）都会明确拒绝。
+`allowChannels` 默认包含这五个渠道。渠道本身还需要 dsh-im 里有活跃的机器人；这个列表只控制哪里允许创建任务。私聊地址取 `senderId`（wecom 同时把 `chatId` 设成同一个 id）；群聊地址取 `chatId`。飞书话题（thread，`thread-unsupported`）、weixin 群聊，以及其他 dsh-im 渠道（`slack`、`telegram` 等）都会明确拒绝。飞书普通群需要打开 `allowGroup`。
 
 上面的状态是如实标注：只有 QQ 跑过真实机器人；其余是按 dsh-im 源码核对并用单测覆盖。声明式 `jobs` 的 `target.channel` 默认是 `qq`，其他渠道要显式写。
 
@@ -613,7 +613,7 @@ JSON Lines，每行 `<ISO 时间> [<模块实例id>] <事件名> {<JSON>}`。同
 - 同一任务的 agent 回合**单飞**：上一轮没跑完时本次记 `skipped: running`。
 - 多实例共用同一 `stateDir` 时，幂等只在单进程内成立（启动恢复会接管残留占位）。
 - 投递服务目前只实现了 dsh-im；接其他服务需要新写 `channel/*.js`。
-- 飞书群聊/话题、weixin 群聊会被拒绝；dingtalk、wecom、feishu 未跑真实机器人，Windows 只做静态检查。
+- 飞书话题、weixin 群聊会被拒绝；dingtalk、wecom、feishu 未跑真实机器人，Windows 只做静态检查。
 - `runs.jsonl` 只追加，`imcron_list` 会扫描它；每分钟任务大约每年增长 0.25–0.5 GB。每天任务可以忽略。
 
 ---

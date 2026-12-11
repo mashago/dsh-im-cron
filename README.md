@@ -78,12 +78,12 @@ Routing is table-driven; the route shape follows dsh-im's `normalizeRoute`.
 | Channel | Direct | Group | Route keys | Status |
 |---|---|---|---|---|
 | `qq` | ✅ | ✅ | `userOpenId` / `groupOpenId` | tested on a real bot |
-| `feishu` | ✅ | — | `openId` | structural; group and thread are rejected |
+| `feishu` | ✅ | ✅ | `openId` / `chatId` | structural; topic (thread) chats are rejected |
 | `weixin` | ✅ | — | `toUserId` | structural; dsh-im has no group route |
 | `dingtalk` | ✅ | ✅ | `userId` / `openConversationId` | structural |
 | `wecom` | ✅ | ✅ | `chatId` (both) | structural |
 
-`allowChannels` defaults to all five. A channel still needs a live bot in dsh-im; the list only controls where tasks may be created. Direct-chat address is `senderId` (wecom also sets `chatId` to the same id); group address is `chatId`. Feishu group/thread (`channel-unsupported` / `thread-unsupported`), weixin groups, and any other dsh-im channel (`slack`, `telegram`, …) are rejected explicitly.
+`allowChannels` defaults to all five. A channel still needs a live bot in dsh-im; the list only controls where tasks may be created. Direct-chat address is `senderId` (wecom also sets `chatId` to the same id); group address is `chatId`. Feishu topic/thread chats (`thread-unsupported`), weixin groups, and any other dsh-im channel (`slack`, `telegram`, …) are rejected explicitly. A plain Feishu group needs `allowGroup`.
 
 The matrix is honest about verification: only QQ was run against a real bot; the others are checked against dsh-im's source and covered by unit tests. Declarative `jobs` default `target.channel` to `qq`; set it explicitly for another channel.
 
@@ -616,7 +616,7 @@ JSON Lines: `<ISO time> [<module instance id>] <event> {<JSON>}`. **Two differen
 - An agent turn for the same task is single-flight: `skipped: running` while the previous run is unfinished.
 - With several instances sharing one `stateDir`, idempotency holds within a single process (startup recovery takes over leftover claims).
 - Only the dsh-im service is implemented; another delivery service needs a new `channel/*.js`.
-- Feishu groups/threads and weixin groups are rejected; dingtalk, wecom and feishu were not tested against a real bot, and Windows is statically checked only.
+- Feishu topic/thread chats and weixin groups are rejected; dingtalk, wecom and feishu were not tested against a real bot, and Windows is statically checked only.
 - `runs.jsonl` is append-only and is scanned for `imcron_list`; a per-minute task grows it by roughly 0.25–0.5 GB per year. A daily task is negligible.
 
 ---

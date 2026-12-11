@@ -109,6 +109,9 @@ const ROUTE_BUILDERS = Object.freeze({
   },
   feishu: {
     user: (address) => ({ kind: 'user', route: { openId: address } }),
+    // A plain group is addressed by its chat id; topic (thread) conversations
+    // stay unsupported and are rejected before reaching this table.
+    group: (address) => ({ kind: 'group', route: { chatId: address } }),
   },
   weixin: {
     user: (address) => ({ kind: 'user', route: { toUserId: address } }),
@@ -157,9 +160,6 @@ export function routeForConversation(described, { allowChannels = SUPPORTED_CHAN
 
   const builder = ROUTE_BUILDERS[channel]?.[kind]
   if (builder === undefined) {
-    if (channel === 'feishu' && kind === 'group') {
-      throw channelError('channel-unsupported', '飞书暂只支持私聊创建定时任务（群聊与话题暂不支持）')
-    }
     throw channelError('channel-unsupported', `${channel} 暂不支持${kind === 'group' ? '群聊' : '私聊'}投递`)
   }
 

@@ -91,15 +91,12 @@ test('routes: every supported channel maps a direct chat to its dsh-im route', (
 
 test('routes: group chats map to the group route where the channel supports one', () => {
   assert.deepEqual(routeForConversation({ channel: 'qq', botId: 'b', chatType: 'group', chatId: 'G' }).route, { groupOpenId: 'G' })
+  assert.deepEqual(routeForConversation({ channel: 'feishu', botId: 'b', chatType: 'group', chatId: 'G' }).route, { chatId: 'G' })
   assert.deepEqual(routeForConversation({ channel: 'dingtalk', botId: 'b', chatType: 'group', chatId: 'G' }).route, { openConversationId: 'G' })
   assert.deepEqual(routeForConversation({ channel: 'wecom', botId: 'b', chatType: 'group', chatId: 'G' }).route, { chatId: 'G' })
 })
 
 test('routes: unsupported channel × chat-type combinations are explicit errors', () => {
-  assert.throws(
-    () => routeForConversation({ channel: 'feishu', botId: 'b', chatType: 'group', chatId: 'G' }),
-    (error) => error.code === 'channel-unsupported' && /只支持私聊/u.test(error.message),
-  )
   assert.throws(
     () => routeForConversation({ channel: 'weixin', botId: 'b', chatType: 'group', chatId: 'G' }),
     (error) => error.code === 'channel-unsupported',
@@ -148,6 +145,20 @@ test('resolveTarget: a Feishu direct chat creates the openId route', async () =>
   assert.equal(calls.createTarget[0].target.kind, 'user')
   assert.deepEqual(calls.createTarget[0].target.route, { openId: 'ou_user' })
   assert.match(target.targetId, /^cron-[0-9a-f]{12}$/u)
+})
+
+test('resolveTarget: a Feishu group creates the chatId route, not a topic', async () => {
+  const { service, calls } = fakeService({
+    async describeConversation() {
+      return { channel: 'feishu', botId: 'bot-fs', chatType: 'group', chatId: 'oc_group', senderId: null }
+    },
+  })
+  const channel = createDshImChannel(service)
+  const target = await channel.resolveTarget('session-fs-group', { jobName: '日报' })
+  assert.equal(target.channel, 'feishu')
+  assert.equal(target.chatType, 'group')
+  assert.equal(calls.createTarget[0].target.kind, 'group')
+  assert.deepEqual(calls.createTarget[0].target.route, { chatId: 'oc_group' })
 })
 
 test('describeTarget: a deleted target falls back to the canonical id', async () => {
