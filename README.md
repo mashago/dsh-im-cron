@@ -67,7 +67,7 @@ Bot: Daily report ✍️
 | DeepSeek Harness | ✅ | `>= 0.2.2-rc.0 < 0.3.0` (enforced by `engines.dsh`) |
 | pnpm | ✅ | any recent release; `dsh plugin` forwards its arguments to pnpm |
 | [`@xmanrui/dsh-im`](https://www.npmjs.com/package/@xmanrui/dsh-im) | **✅ for delivery** | `5.10.0` (the `dshIm` contract was verified against this version) |
-| Platform | — | macOS tested; Linux expected to work but untested; Windows is statically checked only — the `command` payload accepts `.exe`/`.com` only (no shell, so no `.sh`/`.cmd`/`.bat`) |
+| Platform | — | macOS and Linux tested (Ubuntu 22.04 / Node 24); Windows is statically checked only — the `command` payload accepts `.exe`/`.com` only (no shell, so no `.sh`/`.cmd`/`.bat`) |
 
 ---
 
@@ -78,53 +78,38 @@ Routing is table-driven; the route shape follows dsh-im's `normalizeRoute`.
 | Channel | Direct | Group | Route keys | Status |
 |---|---|---|---|---|
 | `qq` | ✅ | ✅ | `userOpenId` / `groupOpenId` | tested on a real bot |
-| `feishu` | ✅ | ✅ | `openId` / `chatId` | structural; topic (thread) chats are rejected |
+| `feishu` | ✅ | ✅ | `openId` / `chatId` | direct + plain group tested on a real bot; topic (thread) chats rejected |
 | `weixin` | ✅ | — | `toUserId` | structural; dsh-im has no group route |
 | `dingtalk` | ✅ | ✅ | `userId` / `openConversationId` | structural |
 | `wecom` | ✅ | ✅ | `chatId` (both) | structural |
 
 `allowChannels` defaults to all five. A channel still needs a live bot in dsh-im; the list only controls where tasks may be created. Direct-chat address is `senderId` (wecom also sets `chatId` to the same id); group address is `chatId`. Feishu topic/thread chats (`thread-unsupported`), weixin groups, and any other dsh-im channel (`slack`, `telegram`, …) are rejected explicitly. A plain Feishu group needs `allowGroup`.
 
-The matrix is honest about verification: only QQ was run against a real bot; the others are checked against dsh-im's source and covered by unit tests. Declarative `jobs` default `target.channel` to `qq`; set it explicitly for another channel.
+Verification: QQ and Feishu were run against real bots (for Feishu that covers a direct chat and a plain group with a `notify` task); dingtalk and wecom are checked against dsh-im's source and covered by unit tests. Declarative `jobs` default `target.channel` to `qq`; set it explicitly for another channel.
 
 ---
 
 ## Install
 
-**① pnpm on PATH** (`dsh plugin` forwards to pnpm):
-
-```bash
-npm install -g pnpm    # skip when `pnpm --version` already works
-```
-
-**② Install and configure dsh-im first** (at least one bot + a receive target), and confirm it can send and receive:
-
-```bash
-dsh plugin --profile web add @xmanrui/dsh-im
-```
-
-**③ Install this plugin**:
-
-```bash
-dsh plugin --profile web add dsh-im-cron                 # from npm
-dsh plugin --profile web add github:mashago/dsh-im-cron  # from the repository
-dsh plugin --profile web add /path/to/dsh-im-cron        # local directory / tarball
-```
-
-**④ Restart `dsh web`** so the rows load. Plugin code is read at startup, and enabling or upgrading also needs a restart. A `github:` install pins the resolved commit; upgrade with `remove` + `add` (a plain `add` keeps the lockfile).
-
 Both plugins must live in the **same DSH instance and the same profile** — this plugin finds dsh-im via `ctx.get('dshIm')`.
 
-Confirm the rows were inserted:
+1. **pnpm on PATH** (needed for installing; `dsh plugin` forwards its arguments to it): `npm install -g pnpm`
+2. **Install and configure dsh-im first** (at least one bot plus a receive target, confirmed to send and receive): `dsh plugin --profile web add @xmanrui/dsh-im`
+3. **Install this plugin**:
+
+   ```bash
+   dsh plugin --profile web add dsh-im-cron                 # from npm
+   dsh plugin --profile web add github:mashago/dsh-im-cron  # from the repository
+   dsh plugin --profile web add /path/to/dsh-im-cron        # local directory / tarball
+   ```
+
+4. **Restart `dsh web`** so the rows load. Plugin code is read at startup, and enabling or upgrading needs a restart too. A `github:` install pins the resolved commit; upgrade with `remove` + `add` (a plain `add` keeps the lockfile).
+
+Verify after the restart — the row must be there and the startup log must name dsh-im:
 
 ```bash
 dsh --profile web --dump-config | grep im-cron
-```
-
-The startup log should show:
-
-```text
-[im-cron] delivery=dshIm agent=on jobs=N stateDir=~/.dsh/im-cron
+# [im-cron] delivery=dshIm agent=on jobs=N stateDir=~/.dsh/im-cron
 ```
 
 `delivery=pending` means dsh-im was not detected at startup (it is probed again on every use): `notify` / `command` still run, delivery stays pending.
@@ -146,7 +131,7 @@ The startup log should show:
 | "summarize the financial news at 9 every day" | `agent` + `cron` |
 | "check the processes every 2 minutes, stop after 3 runs" | `agent` + `every{minute,2}` + `maxRuns:3` |
 
-Script payloads need the script placed in the [script directory](#script-payload) first.
+Script payloads need the script placed in an allowed [script directory](#script-payload) first — the shared one, or this chat's own.
 
 ---
 
@@ -281,12 +266,7 @@ Every key is declared in the plugin's `Config` schema, so the Loader validates t
 
 `jobs` is the source of truth for declared tasks: removing an entry (or the whole list) deletes that task on the next start; tasks created from a chat are never touched. A malformed declaration entry is skipped with a warning and the other tasks keep running — one typo must not take the whole schedule down. If a declaration is malformed or its schedule is invalid, that start also skips the cleanup instead of guessing which jobs were removed.
 
-`activeHours`:
-
-- Slots outside the window are **skipped**, never deferred.
-- `end` may be `24:00`; `start > end` means overnight (e.g. `22:00`–`06:00`).
-- `start === end` means **all slots are off**.
-- An invalid zone only warns and **does not restrict**.
+`activeHours`: slots outside the window are **skipped**, never deferred; `end` may be `24:00`, `start > end` means overnight (`22:00`–`06:00`), `start === end` turns **every slot off**, and an invalid zone only warns without restricting.
 
 Only `allowGroup` appears in the main Plugins dialog (DSH renders volatile fields only). The `agent.*` values are edited through the separate **配置任务会话** dialog / `im-cron-agent` row; everything else is YAML + restart.
 
@@ -330,7 +310,7 @@ Run conventions:
 | Environment | `IMCRON_JOB`, `IMCRON_OCCURRENCE` |
 | Timeout | the task's `timeoutSeconds`, else `defaultTimeoutSeconds` |
 | Success | exit 0 |
-| Delivered | stdout, when the script printed something; a successful run that printed nothing sends nothing; on failure the exit code + the last 15 lines of stderr |
+| Delivered | stdout; whether it is sent at all is the [delivery policy](#delivery-policy). On failure: the exit code + the last 15 lines of stderr |
 
 ---
 
@@ -391,7 +371,7 @@ sandbox/approval pair, and the form lists whatever that table advertises. With t
 
 | Value | sandbox | approval | Consequence |
 |---|---|---|---|
-| empty | deployment default | | with the stock table that is `workspace-write` + `ask`: calls needing approval **hang until the timeout** (see [Known limitations](#known-limitations)) |
+| empty | deployment default | | with the stock table that is `workspace-write` + `ask`: calls needing approval **hang until the timeout** (see [Troubleshooting](#troubleshooting)) |
 | `workspace-write-strict` | writable inside the workspace | `never` | **recommended for unattended tasks**: in-workspace writes pass, wider writes and escalations are rejected immediately |
 | `workspace-write` | writable inside the workspace | `ask` | only useful while a human watches the GUI; without one it hangs |
 | `read-only` | read-only | `never` | pure lookups; any write or escalation fails fast |
@@ -415,7 +395,9 @@ Equivalent YAML:
 
 Or use **Web → Plugins → dsh-im-cron → 配置任务会话**. Provider, model and reasoning effort are picked from the Host's model catalog (`session/modelCatalog`): one list grouped by provider, and an effort list that only offers the levels the chosen model supports. Both keep a "follow deployment / model default" option, and if the catalog cannot be read the form falls back to plain text fields. It takes effect on the next agent run (the fields are Loader-volatile and `agent-turn.js` re-reads them). Model, reasoning-effort and permission changes apply to the live task session; only `cwd`, `agentPreset`, or clearing a model pin rebuild that session. A task's model pin never changes the deployment default model. The same dialog has the group-chat switch. Notify / script payloads are unaffected.
 
-### Per-chat settings
+---
+
+## Per-chat settings
 
 The Plugins page has a third action, **会话设置**, that edits one chat's own copy of the task-session settings (working directory, agent preset, model, reasoning effort, permission preset, group switch) and its own script directory.
 
@@ -435,7 +417,9 @@ Script directories are per chat too:
 
 Enabling a per-chat directory creates it with a `.imcron-target.json` marker and registers the chat's session as a writable root for that subtree, so writing scripts there stops asking for approval. The shared directory grants nothing. `imcron_run` accepts scripts from both, preferring the chat's own file, and freezes the directory that validated the script into the job. Note that `command` payloads run **without a sandbox**: letting a chat write a script directory means its inbound messages can reach unsandboxed execution.
 
-### Jobs page
+---
+
+## Jobs page
 
 Next to **配置任务会话**, the **查看定时任务** button opens one dialog with every job of every delivery target:
 
@@ -483,8 +467,11 @@ Common flag `--state-dir DIR` (default `$DSH_HOME/im-cron`).
 $DSH_HOME/im-cron/
   state.json              { version: 1, jobs: [...] }
   state.json.bak          copy from before the previous write
+  targets.json            per-chat settings: label, allowGroup, task-session overrides
+  targets.json.bak        copy from before the previous write
   runs.jsonl              run records, one per line
-  workspace/              script directory (default; created by hand)
+  workspace/              shared script directory (default; created by hand)
+    <targetId>/           that chat's own script directory (created when enabled)
 ```
 
 - Writes are `tmp → fsync → rename`.
@@ -503,28 +490,7 @@ For any `(jobId, occurrence)`, **the on-disk state allows exactly one execution 
 
 ## Source layout
 
-```
-index.js              plugin wiring: probe dshIm / sessionController → scheduler + guards + declared jobs
-config.js             validation, defaults, path/timezone normalization
-tools.js              the 9 imcron_* tools (global row im-cron-tools)
-agent-settings.js     Loader row im-cron-agent (Web form)
-client.js             Plugins-page form
-diag.js               on-demand diagnostic log
-
-core/schedule.js      at / cron / every parsing, nextDue, DST wall-clock engine
-core/scheduler.js     deadline timer + fallback sweep, atomic claim, crash recovery, activeHours, maxRuns
-core/job.js           payload dispatch → delivery states → runs bookkeeping
-core/agent-turn.js    task sessions, turn ownership, two-stage timeout, answer extraction
-core/scripts.js       script path resolution and directory escape checks
-core/exec.js          process spawn, process tree, output tail
-core/store.js         atomic state.json writes, runs.jsonl, corruption isolation
-
-channel/dsh-im.js    send / resolveTarget / describeTarget / describeConversation(+Sync)
-cli.js               doctor / list / run / log
-examples/            example configs and demo scripts
-```
-
-`channel/dsh-im.js` is the **only** file that talks to dsh-im; everything under `core/` is channel-agnostic.
+The file map and the implementation notes live in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
@@ -582,13 +548,14 @@ Delivery errors are normalized before they leave the adapter:
 | Symptom | Look at first | Fix |
 |---|---|---|
 | did not run on time | `下次` (next) in `cli.js list`, task count in `cli.js doctor` | confirm DSH is running and the task is `启用` (enabled); precision comes from the timer, `pollSeconds` is only a fallback |
+| ran but nothing arrived, and the run says `deliver.status: skipped` | `deliver.reason` and the task's `deliver` policy | `reason: no-output` = the script succeeded without printing anything (by design); no `reason` = policy `never`; `on-failure` also drops a successful run's output — switch it to `always` with `imcron_update` |
 | ran but nothing arrived | `deliver.status` / `error` in `runs.jsonl` | `bot-not-connected` → reconnect; `unknown-target` → `needs-rebind`: `imcron_resume` recreates the chat's target and re-arms the job (or change the schedule once) |
 | the model says "can't create a task" | whether the chat is on a supported channel, `allowGroup`, `allowChannels` | the tools only work in IM sessions |
 | the model never calls `imcron_*` | does the preset hide the tools | check the profile / preset tool set |
 | an agent task is always skipped | `result.reason` | `running` = the previous run has not finished; `busy` = over `maxConcurrent` |
 | an agent task reports `stuck` | `approval/asked` in the task session log | most likely waiting on `ask`; configure `danger-full-access` |
 | `result.kind=interrupted` | the previous `inflight` for that task | the process died mid-run; that slot is not replayed. A one-shot task is finished — recreate it |
-| `ps` / `top` reports `Operation not permitted` | the task session's `sandbox/mode` | `workspace-write` cannot exec setuid programs; use `pgrep` / `lsof`, or `danger-full-access` |
+| `ps` / `top` reports `Operation not permitted` (macOS) | the task session's `sandbox/mode` | on macOS `workspace-write` cannot exec setuid programs; use `pgrep` / `lsof`, or `danger-full-access` |
 | cannot create a script task | the `scriptDir` line in `cli.js doctor` | the directory is missing, the file is outside it, lacks `chmod +x`, or on Windows is not `.exe`/`.com` |
 
 ### Diagnostic log
@@ -606,26 +573,13 @@ JSON Lines: `<ISO time> [<module instance id>] <event> {<JSON>}`. **Two differen
 
 ## Known limitations
 
-- **`ps` / `top` / `sudo` never work under `workspace-write`.** They are setuid binaries and Seatbelt refuses to exec them (`Operation not permitted`). Only `danger-full-access` or non-setuid alternatives (`pgrep`, `lsof`, `vm_stat`, `iostat`) help.
-- **An approval can stall an unattended turn.** With a Web GUI online (it registers an `approval/request` answerer), a request queues for a human; nobody answers, so it waits until the soft deadline. Only with no answerer at all does it fail closed instantly. Use `danger-full-access` for unattended setups.
 - Group-chat proactive messages may be throttled; failures are recorded as `delivery-failed` and not resent (they may already have arrived).
-- Group chats do not support script payloads.
-- The CLI has no channel, so `cli.js run` always records `deliver=skipped`.
+- The CLI has no channel, so `cli.js run` never delivers: the run records `deliver: skipped` (`reason: no-output` when the command printed nothing, `error: channel-unavailable` otherwise).
 - Task sessions appear in the Web sidebar under **Ungrouped** (title `⏰ <task name>`). They rotate every 30 days by default; **old sessions are not deleted**.
 - Reminder text is limited at creation; script / model output is unbounded and chunked by dsh-im at 4500 characters.
-- An agent turn for the same task is single-flight: `skipped: running` while the previous run is unfinished.
 - With several instances sharing one `stateDir`, idempotency holds within a single process (startup recovery takes over leftover claims).
-- Only the dsh-im service is implemented; another delivery service needs a new `channel/*.js`.
-- Feishu topic/thread chats and weixin groups are rejected; dingtalk, wecom and feishu were not tested against a real bot, and Windows is statically checked only.
+- Feishu **topic groups are not supported**: every message there carries a `thread_id`, so the conversation is a `thread` the router rejects (`thread-unsupported`); dsh-im has no thread delivery target either. Plain Feishu groups work. weixin groups are rejected. dingtalk and wecom have not been tested against a real bot; Windows is statically checked only.
 - `runs.jsonl` is append-only and is scanned for `imcron_list`; a per-minute task grows it by roughly 0.25–0.5 GB per year. A daily task is negligible.
-
----
-
-## Implementation notes
-
-- The full config is declared in `Config`; defaults live only in `config.js`, and an invalid value fails the plugin row (a malformed `jobs` entry is skipped instead, so a typo cannot stop every task).
-- Tools are plain `ToolDefinition` objects (no `@deepseek-ai/dsh-tools` dependency); each execute validates its own arguments. This avoids a dependency on a host-coupled package version.
-- `@deepseek-ai/schemastery` is a dependency, not a peer: profile and `link:` installs do not provide it, and schema objects are consumed structurally.
 
 ---
 
@@ -633,7 +587,7 @@ JSON Lines: `<ISO time> [<module instance id>] <event> {<JSON>}`. **Two differen
 
 ```bash
 npm install
-npm test          # node --test, 263 cases
+npm test          # node --test, 310 cases
 ```
 
 Coverage: time expressions and DST, the scheduler's atomic claim / crash recovery / `maxRuns` / `activeHours`, the three payloads and delivery states, turn ownership and timeouts, script path validation, tool arguments and copy.

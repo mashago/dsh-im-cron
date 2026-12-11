@@ -45,6 +45,7 @@
     "cordis.patch.yml",
     "README.md",
     "README.zh-CN.md",
+    "ARCHITECTURE.md",
     "examples",
     "jobs-view.js",
     "targets-view.js",

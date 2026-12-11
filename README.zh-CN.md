@@ -67,7 +67,7 @@ DSH 自带的 `schedule_*` 跑在会话里，答案是否推回聊天取决于 `
 | DeepSeek Harness | ✅ | `>= 0.2.2-rc.0 < 0.3.0`（由 `engines.dsh` 强制） |
 | pnpm | ✅ | 任意近期版本；`dsh plugin` 会把参数转发给它 |
 | [`@xmanrui/dsh-im`](https://www.npmjs.com/package/@xmanrui/dsh-im) | **✅ 投递必需** | `5.10.0`（`dshIm` 契约按此版本验过） |
-| 平台 | — | macOS 已实测；Linux 预期可用但未实测；Windows 仅静态检查 —— `command` 载荷只接受 `.exe`/`.com`（不经 shell，不支持 `.sh`/`.cmd`/`.bat`） |
+| 平台 | — | macOS 与 Linux 均已实测（Ubuntu 22.04 / Node 24）；Windows 仅静态检查 —— `command` 载荷只接受 `.exe`/`.com`（不经 shell，不支持 `.sh`/`.cmd`/`.bat`） |
 
 ---
 
@@ -78,53 +78,38 @@ DSH 自带的 `schedule_*` 跑在会话里，答案是否推回聊天取决于 `
 | 渠道 | 私聊 | 群聊 | route 键 | 状态 |
 |---|---|---|---|---|
 | `qq` | ✅ | ✅ | `userOpenId` / `groupOpenId` | 真机实测 |
-| `feishu` | ✅ | ✅ | `openId` / `chatId` | 结构支持；话题（thread）拒绝 |
+| `feishu` | ✅ | ✅ | `openId` / `chatId` | 私聊与普通群真机实测；话题（thread）拒绝 |
 | `weixin` | ✅ | — | `toUserId` | 结构支持；dsh-im 没有群聊 route |
 | `dingtalk` | ✅ | ✅ | `userId` / `openConversationId` | 结构支持 |
 | `wecom` | ✅ | ✅ | `chatId`（两者相同） | 结构支持 |
 
 `allowChannels` 默认包含这五个渠道。渠道本身还需要 dsh-im 里有活跃的机器人；这个列表只控制哪里允许创建任务。私聊地址取 `senderId`（wecom 同时把 `chatId` 设成同一个 id）；群聊地址取 `chatId`。飞书话题（thread，`thread-unsupported`）、weixin 群聊，以及其他 dsh-im 渠道（`slack`、`telegram` 等）都会明确拒绝。飞书普通群需要打开 `allowGroup`。
 
-上面的状态是如实标注：只有 QQ 跑过真实机器人；其余是按 dsh-im 源码核对并用单测覆盖。声明式 `jobs` 的 `target.channel` 默认是 `qq`，其他渠道要显式写。
+验证状态：QQ 与飞书都跑过真实机器人（飞书覆盖私聊与普通群的 `notify` 任务）；dingtalk / wecom 是按 dsh-im 源码核对并用单测覆盖。声明式 `jobs` 的 `target.channel` 默认是 `qq`，其他渠道要显式写。
 
 ---
 
 ## 安装
 
-**① 确认 pnpm 在 PATH 上**（`dsh plugin` 会把参数转发给 pnpm）：
+两者必须在**同一个 DSH 实例、同一个 profile** 里 —— 本插件通过 `ctx.get('dshIm')` 找 dsh-im。
 
-```bash
-npm install -g pnpm    # 已经能跑 `pnpm --version` 就跳过
-```
+1. **pnpm 在 PATH 上**（只在安装时需要；`dsh plugin` 会把参数转发给它）：`npm install -g pnpm`
+2. **先装并配好 dsh-im**（至少一个渠道的机器人 + 接收目标，确认能正常收发）：`dsh plugin --profile web add @xmanrui/dsh-im`
+3. **再装本插件**：
 
-**② 先装并配好 dsh-im**（至少一个渠道的机器人 + 接收目标），确认能正常收发：
+   ```bash
+   dsh plugin --profile web add dsh-im-cron                 # 从 npm
+   dsh plugin --profile web add github:mashago/dsh-im-cron  # 从仓库
+   dsh plugin --profile web add /path/to/dsh-im-cron        # 本地目录 / tarball
+   ```
 
-```bash
-dsh plugin --profile web add @xmanrui/dsh-im
-```
+4. **重启 `dsh web`**，新行才会加载。插件代码是启动时读取的，启用/升级同样要重启。`github:` 安装会锁住解析到的 commit，升级要 `remove` 再 `add`（直接 `add` 不会刷新 lockfile）。
 
-**③ 再装本插件**：
-
-```bash
-dsh plugin --profile web add dsh-im-cron                 # 从 npm
-dsh plugin --profile web add github:mashago/dsh-im-cron  # 从仓库
-dsh plugin --profile web add /path/to/dsh-im-cron        # 本地目录 / tarball
-```
-
-**④ 重启 `dsh web`**，新行才会加载。插件代码是启动时读取的，启用/升级同样要重启。`github:` 安装会锁住解析到的 commit，升级要 `remove` 再 `add`（直接 `add` 不会刷新 lockfile）。
-
-两者必须在**同一个 DSH 实例、同一个 profile** 里 —— 本插件通过 `ctx.get('dshIm')` 找它。
-
-确认两行已插入：
+重启后验证：配置行在、启动日志点名 dsh-im：
 
 ```bash
 dsh --profile web --dump-config | grep im-cron
-```
-
-启动日志应出现：
-
-```text
-[im-cron] delivery=dshIm agent=on jobs=N stateDir=~/.dsh/im-cron
+# [im-cron] delivery=dshIm agent=on jobs=N stateDir=~/.dsh/im-cron
 ```
 
 `delivery=pending` 表示启动时没探测到 dsh-im（之后每次使用都会重新探测）：`notify` / `command` 仍会执行，投递保持 pending。
@@ -145,7 +130,7 @@ dsh --profile web --dump-config | grep im-cron
 | 「每天 9 点帮我汇总财经新闻」 | `agent` + `cron` |
 | 「每 2 分钟查一次进程，跑 3 次就停」 | `agent` + `every{minute,2}` + `maxRuns:3` |
 
-脚本载荷需要先把脚本放进[脚本目录](#脚本载荷)。
+脚本载荷需要先把脚本放进允许的[脚本目录](#脚本载荷)——共享目录，或这个聊天自己的目录。
 
 ---
 
@@ -280,12 +265,7 @@ dsh --profile web --dump-config | grep im-cron
 
 `jobs` 是声明式任务的唯一来源：删掉某个条目（或整份列表）会在下次启动时删除对应任务；聊天里创建的任务不受影响。某条声明写法非法时只跳过该条并给出 warning，其余任务照常运行 —— 一处手误不该让整个排期停摆。如果声明写法非法或排期非法，那一次启动也跳过清理，不去猜哪些任务被删了。
 
-`activeHours`：
-
-- 窗口外的槽**直接跳过**，不延后。
-- `end` 可写 `24:00`；`start > end` 表示跨夜（如 `22:00`–`06:00`）。
-- `start === end` 等于**关闭所有槽**。
-- 时区非法时只 warn，不限制。
+`activeHours`：窗口外的槽**直接跳过**、不延后；`end` 可写 `24:00`，`start > end` 表示跨夜（`22:00`–`06:00`），`start === end` 等于**关闭所有槽**，时区非法时只 warn、不限制。
 
 主配置弹窗里只会出现 `allowGroup`（DSH 只渲染 volatile 字段）。`agent.*` 在单独的「配置任务会话」弹窗 / `im-cron-agent` 行里改；其余配置走 YAML + 重启。
 
@@ -329,7 +309,7 @@ chmod +x ~/.dsh/im-cron/workspace/stock-report.sh
 | 环境变量 | `IMCRON_JOB`、`IMCRON_OCCURRENCE` |
 | 超时 | 任务 `timeoutSeconds`，否则 `defaultTimeoutSeconds` |
 | 成功判定 | exit 0 |
-| 投递内容 | stdout（脚本打了东西才发）；成功但没有任何输出就不发；失败时带 exit 码 + stderr 尾部 15 行 |
+| 投递内容 | stdout；发不发见[投递策略](#投递策略)；失败时带 exit 码 + stderr 尾部 15 行 |
 
 ---
 
@@ -390,7 +370,7 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
 
 | 值 | sandbox | approval | 后果 |
 |---|---|---|---|
-| 留空 | 部署默认 | | 出厂表下是 `workspace-write` + `ask`：需要审批的调用会**挂到超时**（见[已知限制](#已知限制)） |
+| 留空 | 部署默认 | | 出厂表下是 `workspace-write` + `ask`：需要审批的调用会**挂到超时**（见[故障排查](#故障排查)） |
 | `workspace-write-strict` | 工作区内可写 | `never` | **无人值守推荐**：工作区内写放行，越界写/提权立即拒绝 |
 | `workspace-write` | 工作区内可写 | `ask` | 只适合有人盯着 GUI 时用；无人值守会挂住 |
 | `read-only` | 只读 | `never` | 纯查询；任何写或提权立即失败 |
@@ -414,7 +394,9 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
 
 也可以在 **Web → 插件 → dsh-im-cron → 配置任务会话** 里改。模型提供方 / 模型 / 推理等级从宿主的模型目录（`session/modelCatalog`）里选：一个按 provider 分组的模型列表，以及只列出所选模型支持档位的推理等级列表，两者都保留「跟随部署默认 / 跟随模型默认」。模型目录读不到时该表单回退成纯文本框，仍可手填保存。保存后**下一次 agent 任务执行**生效（字段是 Loader volatile，`agent-turn.js` 每轮重新读取）。模型 / 推理等级 / 权限档对**正在用的任务会话原地生效**；只有 `cwd`、`agentPreset` 变更或把模型改回「跟随部署默认」才重建会话。任务的模型设置不会改动部署默认模型。同一个弹窗里还有群聊开关。通知 / 脚本载荷不受影响。
 
-### 每个聊天的独立设置
+---
+
+## 每个聊天的独立设置
 
 插件页第三个按钮「会话设置」用来改某个聊天自己的那份任务会话设置（工作目录、Agent preset、模型、思考强度、权限档、群聊开关）和它自己的脚本目录。
 
@@ -434,7 +416,9 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
 
 启用独立目录时会创建它并写入 `.imcron-target.json` 标记，同时给该聊天的会话注册一个「该子目录可写」的授权，于是写脚本不再弹审批。共享目录不授予任何权限。`imcron_run` 两个目录都接受、同名优先聊天自己的那份，并把验证通过的那个目录冻结进任务。注意 `command` 载荷**不经沙箱**：让某个聊天可写脚本目录，等于它的入站消息可以触达无沙箱执行。
 
-### 任务管理页面
+---
+
+## 任务管理页面
 
 「配置任务会话」旁边还有一个 **查看定时任务** 按钮，打开后列出**所有投递目标**的任务：
 
@@ -480,8 +464,11 @@ node cli.js log [--job <id>] [-n 50]      # runs.jsonl 尾部
 $DSH_HOME/im-cron/
   state.json              { version: 1, jobs: [...] }
   state.json.bak          上一次写入前的副本
+  targets.json            每个聊天的独立设置：label、allowGroup、任务会话覆盖
+  targets.json.bak        上一次写入前的副本
   runs.jsonl              运行记录，一行一条
-  workspace/              脚本目录（默认值，需手动创建）
+  workspace/              共享脚本目录（默认值，需手动创建）
+    <targetId>/           该聊天自己的脚本目录（启用后创建）
 ```
 
 - 写入是 `tmp → fsync → rename`。
@@ -500,28 +487,7 @@ $DSH_HOME/im-cron/
 
 ## 源码布局
 
-```
-index.js             插件装配：探测 dshIm / sessionController → 调度器 + 守卫 + 声明式任务
-config.js            校验、默认值、路径/时区归一化
-tools.js             9 个 imcron_* 工具（全局行 im-cron-tools）
-agent-settings.js    Loader 行 im-cron-agent（Web 表单）
-client.js            Plugins 页表单
-diag.js              按需诊断日志
-
-core/schedule.js     at / cron / every 解析、nextDue、DST 墙上时间引擎
-core/scheduler.js    截止点定时器 + 兜底扫描、原子占位、崩溃恢复、activeHours、maxRuns
-core/job.js          载荷分派 → 投递三态 → runs 记账
-core/agent-turn.js   任务会话、回合归属、两段式超时、答案提取
-core/scripts.js      脚本路径解析与目录越界校验
-core/exec.js         进程 spawn、进程树、输出尾部
-core/store.js        state.json 原子写、runs.jsonl、损坏隔离
-
-channel/dsh-im.js    send / resolveTarget / describeTarget / describeConversation(+Sync)
-cli.js               doctor / list / run / log
-examples/            示例配置与演示脚本
-```
-
-`channel/dsh-im.js` 是**唯一**跟 dsh-im 打交道的文件；`core/` 全部与渠道无关。
+文件地图与实现说明见英文文档 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ---
 
@@ -579,13 +545,14 @@ examples/            示例配置与演示脚本
 | 现象 | 先看 | 处理 |
 |---|---|---|
 | 到点没跑 | `cli.js list` 的 `下次`、`cli.js doctor` 的任务计数 | 确认 DSH 在跑、任务启用；精度靠定时器，`pollSeconds` 只是兜底 |
+| 跑了但没收到，记录里是 `deliver.status: skipped` | `deliver.reason` 和任务的 `deliver` 策略 | `reason: no-output` = 脚本成功但没有任何输出（设计如此）；没有 reason = 策略是 `never`；`on-failure` 也会丢掉成功那次的输出——用 `imcron_update` 改成 `always` |
 | 跑了但没收到 | `runs.jsonl` 的 `deliver.status` / `error` | `bot-not-connected` 等重连；`unknown-target` → `needs-rebind`：修好目标后 `imcron_resume`（或改一次排期） |
 | 模型说"建不了任务" | 聊天是否在已支持渠道、`allowGroup`、`allowChannels` | 工具只在 IM 会话里可用 |
 | 模型没调 `imcron_*` | preset 是否屏蔽了工具 | 检查 profile / preset 的工具集 |
 | agent 任务一直跳过 | `result.reason` | `running` = 上一轮没结束；`busy` = 超出 `maxConcurrent` |
 | agent 报 `stuck` | 任务会话日志里的 `approval/asked` | 多半停在 `ask` 上无人应答；配 `danger-full-access` |
 | 出现 `result.kind=interrupted` | 上一条同任务的 `inflight` | 进程在执行中退出；该槽不重放。一次性任务已标记结束，需要就重新创建 |
-| 任务里 `ps` / `top` 报 `Operation not permitted` | 任务会话的 `sandbox/mode` | `workspace-write` 不允许 exec setuid 程序；改用 `pgrep` / `lsof`，或配 `danger-full-access` |
+| 任务里 `ps` / `top` 报 `Operation not permitted`（macOS） | 任务会话的 `sandbox/mode` | macOS 的 `workspace-write` 不允许 exec setuid 程序；改用 `pgrep` / `lsof`，或配 `danger-full-access` |
 | 脚本任务建不了 | `cli.js doctor` 的 `scriptDir` 行 | 目录不存在、文件不在里面、没 `chmod +x`，或 Windows 上不是 `.exe`/`.com` |
 
 ### 诊断日志
@@ -603,26 +570,13 @@ JSON Lines，每行 `<ISO 时间> [<模块实例id>] <事件名> {<JSON>}`。同
 
 ## 已知限制
 
-- **`workspace-write` 下 `ps` / `top` / `sudo` 一律不可用。** 它们是 setuid 二进制，Seatbelt 不允许 exec，报 `Operation not permitted`。只能 `danger-full-access`，或改用 `pgrep` / `lsof` / `vm_stat` / `iostat`。
-- **审批会挂住无人值守的回合。** 有 Web GUI 在线时（它注册了 `approval/request` 应答者），请求会排进任务会话界面等人点；无人应答就等到软截止超时。只有完全没有应答者时才瞬时 fail-closed。无人值守请配 `danger-full-access`。
 - 群聊主动消息可能被平台限流，失败记 `delivery-failed`，不自动重发（可能已发出）。
-- 群聊**不支持脚本载荷**。
-- CLI 没有投递通道，`cli.js run` 一律记 `deliver=skipped`。
+- CLI 没有投递通道，`cli.js run` 一律不投递：记 `deliver: skipped`（命令没有输出时带 `reason: no-output`，否则 `error: channel-unavailable`）。
 - 任务会话出现在 Web 侧栏 **Ungrouped** 分组（标题 `⏰ <任务名>`）。默认每 30 天轮换，**旧会话不会自动删除**。
 - 提醒文本上限在**创建时**校验；脚本 / 模型输出不设上限，由 dsh-im 按 4500 字分片。
-- 同一任务的 agent 回合**单飞**：上一轮没跑完时本次记 `skipped: running`。
 - 多实例共用同一 `stateDir` 时，幂等只在单进程内成立（启动恢复会接管残留占位）。
-- 投递服务目前只实现了 dsh-im；接其他服务需要新写 `channel/*.js`。
-- 飞书话题、weixin 群聊会被拒绝；dingtalk、wecom、feishu 未跑真实机器人，Windows 只做静态检查。
+- 飞书**话题群不支持**：话题群里每条消息都带 `thread_id`，会话被判成 `thread` 而拒绝（`thread-unsupported`），dsh-im 也没有 thread 投递目标。普通飞书群正常。weixin 群聊会被拒绝。dingtalk / wecom 未跑真实机器人；Windows 只做静态检查。
 - `runs.jsonl` 只追加，`imcron_list` 会扫描它；每分钟任务大约每年增长 0.25–0.5 GB。每天任务可以忽略。
-
----
-
-## 实现说明
-
-- 全部配置声明在 `Config` 里；默认值只存在于 `config.js`，非法值会让插件行加载失败（某条 `jobs` 声明写法非法时只跳过该条，避免一处手误让所有任务停摆）。
-- 工具用裸 `ToolDefinition` 注册（不依赖 `@deepseek-ai/dsh-tools`），每个 execute 自己校验参数，避免依赖与宿主强耦合的包版本。
-- `@deepseek-ai/schemastery` 是 dependency、不是 peer：profile 和 `link:` 安装不提供它，而 schema 对象按结构消费。
 
 ---
 
@@ -630,7 +584,7 @@ JSON Lines，每行 `<ISO 时间> [<模块实例id>] <事件名> {<JSON>}`。同
 
 ```bash
 npm install
-npm test          # node --test，263 个用例
+npm test          # node --test，310 个用例
 ```
 
 测试覆盖：时间表达式与 DST、调度器的原子占位 / 崩溃恢复 / `maxRuns` / `activeHours`、三种载荷与投递三态、回合归属与超时、脚本路径校验、工具参数与文案。
