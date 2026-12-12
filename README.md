@@ -267,7 +267,7 @@ Every key is declared in the plugin's `Config` schema, so the Loader validates t
 
 `activeHours`: slots outside the window are **skipped**, never deferred; `end` may be `24:00`, `start > end` means overnight (`22:00`–`06:00`), `start === end` turns **every slot off**, and an invalid zone only warns without restricting.
 
-Only `allowGroup` appears in the main Plugins dialog (DSH renders volatile fields only). The `agent.*` values are edited through the separate **配置任务会话** dialog / `im-cron-agent` row; everything else is YAML + restart.
+Only `allowGroup` appears in the main Plugins dialog (DSH renders volatile fields only). The `agent.*` values are edited through the separate **Task session settings** dialog / `im-cron-agent` row; everything else is YAML + restart.
 
 ---
 
@@ -394,13 +394,13 @@ Equivalent YAML:
     permissionPreset: workspace-write-strict
 ```
 
-Or use **Web → Plugins → dsh-im-cron → 配置任务会话**. Provider, model and reasoning effort are picked from the Host's model catalog (`session/modelCatalog`): one list grouped by provider, and an effort list that only offers the levels the chosen model supports. Both keep a "follow deployment / model default" option, and if the catalog cannot be read the form falls back to plain text fields. It takes effect on the next agent run (the fields are Loader-volatile and `agent-turn.js` re-reads them). Model, reasoning-effort and permission changes apply to the live task session; only `cwd`, `agentPreset`, or clearing a model pin rebuild that session. A task's model pin never changes the deployment default model. The same dialog has the group-chat switch. Notify / script payloads are unaffected.
+Or use **Web → Plugins → dsh-im-cron → Task session settings**. The dialog copy follows the GUI language (Settings → General → Language). Provider, model and reasoning effort are picked from the Host's model catalog (`session/modelCatalog`): one list grouped by provider, and an effort list that only offers the levels the chosen model supports. Both keep a "follow deployment / model default" option, and if the catalog cannot be read the form falls back to plain text fields. It takes effect on the next agent run (the fields are Loader-volatile and `agent-turn.js` re-reads them). Model, reasoning-effort and permission changes apply to the live task session; only `cwd`, `agentPreset`, or clearing a model pin rebuild that session. A task's model pin never changes the deployment default model. The same dialog has the group-chat switch. Notify / script payloads are unaffected.
 
 ---
 
 ## Per-chat settings
 
-The Plugins page has a third action, **会话设置**, that edits one chat's own copy of the task-session settings (working directory, agent preset, model, reasoning effort, permission preset, group switch) and its own script directory.
+The Plugins page has a third action, **Chat settings**, that edits one chat's own copy of the task-session settings (working directory, agent preset, model, reasoning effort, permission preset, group switch) and its own script directory.
 
 - `imcron_init`, called from the chat, creates that copy as a **snapshot of the current global defaults**. From then on the target no longer follows the global row.
 - Editing is **page-only**: the chat cannot change the copy, and the tool never promises it can.
@@ -422,7 +422,7 @@ Enabling a per-chat directory creates it with a `.imcron-target.json` marker and
 
 ## Jobs page
 
-Next to **配置任务会话**, the **查看定时任务** button opens one dialog with every job of every delivery target:
+Next to **Task session settings**, the **Scheduled tasks** button opens one dialog with every job of every delivery target:
 
 - grouped by target (channel + conversation label), then by status (`运行中` / `暂停中` / `已结束` / `异常`);
 - newest created first inside a status;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 
 // The client half is a browser module: it registers a factory on the module
@@ -403,4 +404,21 @@ test('client: a job group carries the backend identity for display', () => {
   }])
   assert.equal(groups[0].botChatUid, 'bot-1:cron-1')
   assert.equal(groups[0].label, '日报')
+})
+
+test('client: every UI key exists in zh and en, and every t() call is known', async () => {
+  const zh = Object.keys(internals.STRINGS.zh).sort()
+  const en = Object.keys(internals.STRINGS.en).sort()
+  assert.deepEqual(en, zh, 'zh and en must carry the same keys')
+
+  const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
+  const used = new Set([...source.matchAll(/\bt\('([^']+)'/g)].map((match) => match[1]))
+  assert.ok(used.size > 100, `expected many translated keys, saw ${used.size}`)
+  for (const key of used) assert.ok(zh.includes(key), `missing dictionary key: ${key}`)
+})
+
+test('client: t() falls back to Chinese and fills placeholders', () => {
+  assert.equal(internals.t('common.save'), '保存')
+  assert.equal(internals.t('duration.minutes', { count: 3 }), '3 分钟')
+  assert.equal(internals.t('nope.missing'), 'nope.missing')
 })
