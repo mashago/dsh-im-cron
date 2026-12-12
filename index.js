@@ -104,6 +104,19 @@ export function createLazyChannel(ctx, config, logger) {
   const backend = backendFor(config.channel)
   let built = null
   let lastReason = backend === null ? `unknown-backend:${String(config.channel)}` : 'service-missing'
+  /** Callbacks waiting for the first successful probe (dsh-im loads asynchronously). */
+  let readyCallbacks = []
+  const markReady = () => {
+    const callbacks = readyCallbacks
+    readyCallbacks = []
+    for (const callback of callbacks) {
+      try {
+        callback()
+      } catch {
+        // A listener must never break the channel probe.
+      }
+    }
+  }
   const probe = () => {
     if (backend === null) return null
     const result = backend.probe(ctx, config)
@@ -113,11 +126,21 @@ export function createLazyChannel(ctx, config, logger) {
     }
     lastReason = null
     built = backend.create(result.service, { logger })
+    markReady()
     return built
   }
   const current = () => built ?? probe()
   return {
     get available() { return current() !== null },
+    /** Run once when the backend answers; immediately when it already has. */
+    onAvailable(callback) {
+      if (typeof callback !== 'function') return
+      if (built !== null || current() !== null) {
+        callback()
+        return
+      }
+      readyCallbacks.push(callback)
+    },
     get reason() { return lastReason },
     send(job, text, options) {
       const channel = current()
@@ -146,6 +169,16 @@ export function createLazyChannel(ctx, config, logger) {
     describeConversationSync(sessionId) {
       const channel = current()
       return channel === null ? null : channel.describeConversationSync(sessionId)
+    },
+    /** Saved targets of one bot; used to learn a legacy task's chat type. */
+    listTargets(botId) {
+      const channel = current()
+      if (channel === null) {
+        const error = new Error('dsh-im 渠道尚未就绪')
+        error.code = 'channel-unavailable'
+        return Promise.reject(error)
+      }
+      return channel.listTargets(botId)
     },
   }
 }
@@ -505,11 +538,98 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
     // a provider that loads late is still picked up.
     agent: agentTurn,
   })
-  const scheduler = createScheduler({ store, config, runner, logger, now: clock })
+
+  /**
+   * The kind of chat a job targets.
+   *
+   * New jobs freeze `target.chatType` when they are created. Older ones are
+   * filled at startup (`backfillTargetKinds`) and, when that was not possible,
+   * looked up once here and written back. `null` means "could not tell".
+   */
+  const targetKindCache = new Map() // botId → { at, byId: Map<targetId, 'dm'|'group'> }
+  async function targetKindOf(job, { writeBack = true } = {}) {
+    const frozen = job?.target?.chatType
+    if (frozen === 'group' || frozen === 'dm') return frozen
+    const botId = job?.target?.botId
+    const targetId = job?.target?.targetId
+    if (typeof botId !== 'string' || typeof targetId !== 'string') return null
+    const cached = targetKindCache.get(botId)
+    let byId = cached !== undefined && Date.now() - cached.at < 60_000 ? cached.byId : null
+    if (byId === null) {
+      byId = new Map()
+      try {
+        for (const target of await im.listTargets(botId)) {
+          byId.set(target?.targetId, target?.kind === 'group' ? 'group' : 'dm')
+        }
+        targetKindCache.set(botId, { at: Date.now(), byId })
+      } catch {
+        return null
+      }
+    }
+    const kind = byId.get(targetId) ?? null
+    if (kind !== null && writeBack) {
+      try {
+        await scheduler.patchJobs(new Map([[job.id, { target: { ...job.target, chatType: kind } }]]))
+      } catch {
+        // A failed write-back only costs one more lookup next time.
+      }
+    }
+    return kind
+  }
+
+  /**
+   * Fill `target.chatType` for every job that lacks one, once per start.
+   *
+   * Best effort by design: dsh-im is provided asynchronously, so the channel may
+   * not be up yet, and a `needs-rebind` target may no longer exist. Whatever is
+   * left is covered by `jobAllowed` at fire time.
+   */
+  async function backfillTargetKinds() {
+    // The `onAvailable` hook can fire before the ready chain loads the state (the
+    // channel may answer during startup), so never trust the job list to be there.
+    await scheduler.ensureLoaded()
+    if (im.available !== true) return { filled: 0, unknown: 0 }
+    const pending = scheduler.listJobs().filter((job) => job?.target !== undefined && job.target.chatType === undefined)
+    if (pending.length === 0) return { filled: 0, unknown: 0 }
+    const patches = new Map()
+    for (const job of pending) {
+      const kind = await targetKindOf(job, { writeBack: false })
+      if (kind !== null) patches.set(job.id, { target: { ...job.target, chatType: kind } })
+    }
+    if (patches.size > 0) {
+      try {
+        await scheduler.patchJobs(patches)
+      } catch (error) {
+        logger?.warn?.(`[im-cron] 回填 chatType 失败：${String(error?.message ?? error)}`)
+      }
+    }
+    const unknown = pending.length - patches.size
+    if (patches.size > 0 || unknown > 0) {
+      logger?.info?.(`[im-cron] 回填 ${patches.size} 个任务的 chatType${unknown > 0 ? `；${unknown} 个暂时无法确定（运行时按需重试）` : ''}`)
+    }
+    return { filled: patches.size, unknown }
+  }
+
+  /**
+   * Whether a job may run right now; only the group switch is enforced.
+   *
+   * A private chat has no switch, and an unknown kind is allowed rather than
+   * silently stopped: a channel lookup failure must not become a missed reminder.
+   */
+  async function jobAllowed(job) {
+    const kind = await targetKindOf(job)
+    if (kind !== 'group') return { allowed: true }
+    if (liveGroupAllowed(job.target) === true) return { allowed: true }
+    return { allowed: false, reason: 'group-disabled' }
+  }
+  const scheduler = createScheduler({ store, config, runner, logger, now: clock, jobAllowed })
+
 
   let disposeJobsApi = null
   /** Set by `stop()`; a disposed instance must not apply config or arm timers. */
   let stopped = false
+  /** Startup channel probes; the first one to succeed fires the backfill hook. */
+  const channelProbeTimers = []
   const stop = () => {
     stopped = true
     try {
@@ -541,6 +661,29 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
         logger.warn?.(`[im-cron] 卸载任务页面接口失败：${String(error)}`)
       }
     }
+    for (const timer of channelProbeTimers) clearTimeout(timer)
+  }
+
+  // dsh-im is provided asynchronously, so the ready chain often runs before it
+  // answers. Fill the chat types as soon as the channel is up; until then the
+  // fire-time lookup in `jobAllowed` keeps working.
+  im.onAvailable?.(() => {
+    if (stopped) return
+    void backfillTargetKinds().catch((error) => {
+      logger.warn?.(`[im-cron] 回填 chatType 失败：${String(error?.message ?? error)}`)
+    })
+  })
+  // Nothing probes the channel just because the process started, and dsh-im may
+  // answer a few seconds after us. Poke it a few times so the hook above can run;
+  // any failure only postpones the backfill, because the fire-time lookup still
+  // fills a task's chat type on demand.
+  for (const delay of [1_000, 3_000, 10_000]) {
+    const timer = setTimeout(() => {
+      if (stopped) return
+      void im.available
+    }, delay)
+    timer.unref?.()
+    channelProbeTimers.push(timer)
   }
 
   if (typeof ctx?.effect === 'function') {
@@ -553,6 +696,12 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
   // first run honest.
   const ready = Promise.all([scheduler.ensureLoaded(), targetSettings.load()])
     .then(() => (stopped ? 0 : applyDeclaredJobs(scheduler, config, logger, clock(), { prune: jobsTrusted })))
+    .then(async (count) => {
+      // After the declared jobs: their targets come from config and would
+      // otherwise be recreated without the kind this backfill just learned.
+      if (!stopped) await backfillTargetKinds()
+      return count
+    })
     .then((count) => {
       if (!stopped) {
         logger.info?.(`[im-cron] delivery=${im.available ? 'dshIm' : 'pending'} agent=${agentTurn.available ? 'on' : 'off'} jobs=${count} stateDir=${config.stateDir}`)

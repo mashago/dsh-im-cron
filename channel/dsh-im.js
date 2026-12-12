@@ -325,7 +325,7 @@ export function createDshImChannel(service, { logger = null, format = TEXT_FORMA
     return { botId, targetId, channel, chatType, botChatUid: botChatUidOf({ botId, targetId }) }
   }
 
-  return { send, resolveTarget, describeTarget, describeConversation, describeConversationSync }
+  return { send, resolveTarget, describeTarget, describeConversation, describeConversationSync, listTargets: listTargetsOf }
 }
 
 export default createDshImChannel

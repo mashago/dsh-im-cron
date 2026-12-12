@@ -77,6 +77,7 @@ export function createScheduler({
   now = () => new Date(),
   pollMs = null,
   freshWindowMs = null,
+  jobAllowed = null,
 } = {}) {
   const intervalMs = pollMs ?? Math.max(1_000, (config.pollSeconds ?? 30) * 1000)
   // A slot counts as "fresh" when we reach it near its deadline. Armed timers hit
@@ -101,6 +102,8 @@ export function createScheduler({
   let disposed = false
   const inFlight = new Map()
   const listeners = new Set()
+  /** Jobs currently skipping because their switch is off; keeps the log to once. */
+  const pausedByswitch = new Set()
 
   function readNow() {
     const value = now()
@@ -530,7 +533,32 @@ export function createScheduler({
             continue
           }
 
-          if (!withinActiveHours(toRun.getTime())) {
+          if (jobAllowed !== null) {
+          let gate = null
+          try {
+            gate = await jobAllowed(job)
+          } catch {
+            // A broken gate must not swallow the run; treat it as "no opinion".
+            gate = null
+          }
+          if (gate !== null && gate.allowed !== true) {
+            // Same shape as activeHours: the slot is consumed, never deferred, so
+            // turning the switch back on resumes at the next occurrence instead of
+            // replaying everything that was missed.
+            job.lastFiredFor = toRun.toISOString()
+            if (scheduleOf(job).kind === 'at') job.endedAt = readNow().toISOString()
+            dirty = true
+            if (!pausedByswitch.has(job.id)) {
+              pausedByswitch.add(job.id)
+              logger?.info?.(`[im-cron] 任务 ${job.id} 因 ${gate.reason ?? 'disabled'} 暂停执行；恢复后从下一个排期点继续`)
+            }
+            skipped.push({ jobId: job.id, reason: 'group-disabled' })
+            continue
+          }
+          pausedByswitch.delete(job.id)
+        }
+
+        if (!withinActiveHours(toRun.getTime())) {
             // Consume the slot instead of deferring it: a reminder that missed its
             // window is stale news, and deferring would stack overnight slots into
             // one burst at the window open. A one-shot job is finished by this.
@@ -614,6 +642,15 @@ export function createScheduler({
     const job = findJob(id)
     if (job === undefined) return { ok: false, reason: 'not-found' }
     if (!isRunnable(job)) return { ok: false, reason: job.state ?? (job.endedAt !== undefined ? 'ended' : 'disabled') }
+    if (jobAllowed !== null) {
+      let gate = null
+      try {
+        gate = await jobAllowed(job)
+      } catch {
+        gate = null
+      }
+      if (gate !== null && gate.allowed !== true) return { ok: false, reason: 'group-disabled' }
+    }
     if (inFlight.has(id)) return { ok: false, reason: 'running' }
     const stillWanted = () => {
       const live = findJob(id)
@@ -679,6 +716,30 @@ export function createScheduler({
     return { ...job }
   }
 
+  /**
+   * Apply metadata patches to several jobs and persist once.
+   *
+   * Startup backfill fills `target.chatType` for older jobs; going through
+   * `upsertJob` per job would fsync once per task.
+   * @param {Map<string, object>} patches - job id → shallow patch
+   * @returns {Promise<number>} how many jobs changed
+   */
+  async function patchJobs(patches) {
+    await ensureLoaded()
+    if (patches === null || patches === undefined || patches.size === 0) return 0
+    let changed = 0
+    for (const job of state.jobs) {
+      const patch = patches.get(job.id)
+      if (patch === undefined) continue
+      Object.assign(job, patch)
+      changed += 1
+    }
+    if (changed === 0) return 0
+    dirty = true
+    await persist()
+    return changed
+  }
+
   /** Remove a job. */
   async function removeJob(id) {
     await ensureLoaded()
@@ -717,6 +778,7 @@ export function createScheduler({
     listJobs,
     getJob,
     upsertJob,
+    patchJobs,
     removeJob,
     onTick,
     ensureLoaded,

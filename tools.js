@@ -245,18 +245,19 @@ function createToolRuntime(ctx) {
    */
   async function allowGroupFor(im, sessionId) {
     const globalAllowed = typeof im.isGroupAllowed === 'function' ? im.isGroupAllowed() : im.config.allowGroup
-    if (typeof im.isGroupAllowed !== 'function') return { allowed: globalAllowed, source: 'global' }
+    if (typeof im.isGroupAllowed !== 'function') return { allowed: globalAllowed, source: 'global', chatType: null }
     let target = null
     try {
       target = await im.channel.describeTarget(sessionId)
     } catch {
       target = null
     }
-    if (target === null) return { allowed: globalAllowed, source: 'global' }
+    if (target === null) return { allowed: globalAllowed, source: 'global', chatType: null }
     const entry = im.targetSettings?.get(botChatUidOf(target))
     return {
       allowed: im.isGroupAllowed(target),
       source: entry !== undefined && typeof entry.allowGroup === 'boolean' ? 'target' : 'global',
+      chatType: target.chatType ?? null,
     }
   }
 
@@ -422,6 +423,9 @@ function createToolRuntime(ctx) {
         botId: target.botId,
         targetId: target.targetId,
         channel: target.channel,
+        // Frozen with the target, like `botChatUid`: the group switch is applied
+        // at fire time and must not need a channel round trip.
+        chatType: target.chatType,
         label: name,
         // Frozen identity: the run looks up per-target settings by this, so it
         // must not be recomputed from a backend's current vocabulary.
@@ -1011,6 +1015,7 @@ function createToolRuntime(ctx) {
           botId: target.botId,
           targetId: target.targetId,
           channel: target.channel,
+          chatType: target.chatType,
           ...(target.botChatUid === undefined ? {} : { botChatUid: target.botChatUid }),
         }
       }
@@ -1047,8 +1052,15 @@ function createToolRuntime(ctx) {
     async execute(args, exec) {
       const im = runtime()
       const job = await ownJob(im, exec, args.id)
+      // The group switch is a runtime gate, not only a creation gate: a group
+      // whose tasks are disabled must not run one by hand either.
+      const gate = await allowGroupFor(im, sessionIdOf(exec))
+      if (gate.chatType === 'group' && gate.allowed !== true) throw groupDisabledError(gate.source)
       const outcome = await im.scheduler.runNow(job.id, 'manual')
       if (outcome.ok !== true) {
+        if (outcome.reason === 'group-disabled') {
+          throw new ToolError('group-disabled', '这个群刚关闭了定时任务（allowGroup），本次没有执行')
+        }
         throw new ToolError(outcome.reason === 'running' ? 'job-running' : 'trigger-failed', `任务 ${job.id} 未执行：${outcome.reason}`)
       }
       const record = outcome.record ?? {}

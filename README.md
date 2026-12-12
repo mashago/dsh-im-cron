@@ -253,7 +253,7 @@ Rules:
 | `maxNotifyChars` | `2000` | reminder text limit (checked at creation) |
 | `maxJobs` / `maxJobsPerTarget` | `500` / `50` | task count caps |
 | `allowChannels` | all supported channels | channels allowed to create tasks (`qq`, `feishu`, `weixin`, `dingtalk`, `wecom`) |
-| `allowGroup` | `false` | allow group-chat tasks (**script payloads are always disabled in groups**); toggled live from the Plugins page |
+| `allowGroup` | `false` | allow group-chat tasks (**script payloads are always disabled in groups**); toggled live from the Plugins page. Turning it off also **stops that group's existing tasks at fire time**: the slot is consumed, so re-enabling resumes at the next occurrence instead of replaying what was missed |
 | `jobs` | `[]` | declarative tasks, upserted by id at startup (existing water marks are kept). A `command` payload's `script` is resolved inside `scriptDir` exactly like `imcron_run`; an entry whose script is missing, not executable, or outside the directory is skipped with a warning |
 | `agent.enabled` | `true` | only the `agent` payload is disabled when `sessionController` is missing |
 | `agent.timeoutSeconds` | `900` | **soft deadline** of an agent turn |
@@ -407,7 +407,7 @@ The Plugins page has a third action, **会话设置**, that edits one chat's own
 - Editing is **page-only**: the chat cannot change the copy, and the tool never promises it can.
 - A target with no entry keeps using the global row, exactly like previous versions.
 - The page lists the union of targets that have a job and targets that have an entry. A target without an entry is read-only there.
-- `allowGroup` is copied as well, so the global switch is a default and **not a master kill switch**: once a group is initialised, only that group's own switch decides.
+- `allowGroup` is copied as well, so the global switch is a default and **not a master kill switch**: once a group is initialised, only that group's own switch decides. Either switch is enforced at fire time, not only when a task is created — turning it off stops the group's messages immediately, and `imcron_trigger` is refused.
 - Changes apply on the next run. Changing `cwd` or `agentPreset` rebuilds that chat's task sessions once.
 
 Script directories are per chat too:
@@ -554,6 +554,7 @@ Delivery errors are normalized before they leave the adapter:
 | ran but nothing arrived, and the run says `deliver.status: skipped` | `deliver.reason` and the task's `deliver` policy | `reason: no-output` = the script succeeded without printing anything (by design); no `reason` = policy `never`; `on-failure` also drops a successful run's output — switch it to `always` with `imcron_update` |
 | ran but nothing arrived | `deliver.status` / `error` in `runs.jsonl` | `bot-not-connected` → reconnect; `unknown-target` → `needs-rebind`: `imcron_resume` recreates the chat's target and re-arms the job (or change the schedule once) |
 | the model says "can't create a task" | whether the chat is on a supported channel, `allowGroup`, `allowChannels` | the tools only work in IM sessions |
+| a group task stopped firing | that group's `allowGroup` (chat entry, else the global row) and the log line `暂停执行` | the switch is a runtime gate: slots are consumed while it is off and the next occurrence runs after re-enabling |
 | the model never calls `imcron_*` | does the preset hide the tools | check the profile / preset tool set |
 | an agent task is always skipped | `result.reason` | `running` = the previous run has not finished; `busy` = over `maxConcurrent` |
 | an agent task reports `stuck` | `approval/asked` in the task session log | most likely waiting on `ask`; configure `danger-full-access` |

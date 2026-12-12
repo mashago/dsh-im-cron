@@ -161,6 +161,8 @@ test('tools: remind creates a notify job bound to the private chat address', asy
     botId: 'bot-1',
     targetId: dshIm.targets[0].targetId,
     channel: 'qq',
+    // Frozen with the target: the scheduler applies the group switch at fire time.
+    chatType: 'dm',
     label: '写日报',
     botChatUid: `bot-1:${dshIm.targets[0].targetId}`,
   })
@@ -197,11 +199,23 @@ test('tools: confirmations render the next run on the schedule wall clock', asyn
   assert.doesNotMatch(listText, /T\d{2}:\d{2}:\d{2}\.\d{3}Z/u)
 })
 
-test('tools: group chat uses the group openid', async () => {
-  const { call, dshIm } = await harness({ chatType: 'group', config: { allowGroup: true } })
-  await call('imcron_remind', { text: '开会', every: { unit: 'day', count: 1, at: '09:00' } })
+test('tools: group chat uses the group openid and freezes its chat type', async () => {
+  const { call, dshIm, scheduler } = await harness({ chatType: 'group', config: { allowGroup: true } })
+  const created = await call('imcron_remind', { text: '开会', every: { unit: 'day', count: 1, at: '09:00' } })
   assert.deepEqual(dshIm.calls.createTarget[0].target.route, { groupOpenId: 'GROUP-1' })
   assert.equal(dshIm.calls.createTarget[0].target.kind, 'group')
+  // Frozen so the scheduler can apply the group switch without asking dsh-im.
+  assert.equal(scheduler.getJob(created.id).target.chatType, 'group')
+})
+
+test('tools: a disabled group refuses a manual trigger', async () => {
+  const { call, imCron } = await harness({ chatType: 'group', config: { allowGroup: true } })
+  const created = await call('imcron_remind', { text: '开会', every: { unit: 'day', count: 1, at: '09:00' } })
+  imCron.isGroupAllowed = () => false
+  await assert.rejects(
+    () => call('imcron_trigger', { id: created.id }),
+    (error) => error.code === 'group-disabled',
+  )
 })
 
 test('tools: groups cannot create tasks by default', async () => {

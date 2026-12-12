@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Config, apply, applyDeclaredJobs, installScriptDirGrants, startPlugin } from '../index.js'
+import { Config, apply, applyDeclaredJobs, createLazyChannel, installScriptDirGrants, startPlugin } from '../index.js'
 import { DEFAULT_CONFIG } from '../config.js'
 import { parseConfig } from '../config.js'
 
@@ -891,4 +891,142 @@ test('apply: a declared command job outside the script directory is skipped', as
   await runtime.ready
   assert.equal(runtime.scheduler.listJobs().length, 0)
   assert.match(ctx.loggerObj.lines.warn.join('\n'), /脚本不可用/u)
+})
+
+function legacyJob(nowMs, overrides = {}) {
+  return {
+    id: 'imc-old',
+    name: '老任务',
+    schedule: { kind: 'cron', expression: '0 9 * * *', timezone: 'Asia/Shanghai' },
+    payload: { kind: 'notify', text: 'x' },
+    deliver: 'never',
+    enabled: true,
+    createdAt: new Date(nowMs).toISOString(),
+    target: { botId: 'bot-1', targetId: 'cron-1', channel: 'qq' },
+    ...overrides,
+  }
+}
+
+test('apply: startup backfill learns the chat type of an older task', async () => {
+  const dir = await tempDir()
+  const nowMs = Date.parse('2026-11-20T01:00:00+08:00')
+  await writeFile(join(dir, 'state.json'), JSON.stringify({ version: 1, jobs: [legacyJob(nowMs)] }))
+  const dshIm = fakeDshIm()
+  dshIm.service.listTargets = async (botId) => ({
+    botId,
+    channel: 'qq',
+    targets: [{ targetId: 'cron-1', kind: 'group', route: { groupOpenId: 'G' } }],
+  })
+  const ctx = fakeCtx({ service: dshIm.service })
+  const runtime = startPlugin(ctx, { stateDir: dir, timezone: 'Asia/Shanghai' }, { now: () => new Date(nowMs) })
+  await runtime.ready
+  assert.equal(runtime.scheduler.getJob('imc-old').target.chatType, 'group')
+})
+
+test('apply: startup backfill is skipped when dsh-im never arrives', async () => {
+  const dir = await tempDir()
+  const nowMs = Date.parse('2026-11-20T01:00:00+08:00')
+  await writeFile(join(dir, 'state.json'), JSON.stringify({ version: 1, jobs: [legacyJob(nowMs)] }))
+  const runtime = startPlugin(fakeCtx(), { stateDir: dir, timezone: 'Asia/Shanghai' }, { now: () => new Date(nowMs) })
+  await runtime.ready
+  assert.equal(runtime.scheduler.getJob('imc-old').target.chatType, undefined)
+})
+
+test('apply: a group task stops at fire time when its switch is off', async () => {
+  const dir = await tempDir()
+  let nowMs = Date.parse('2026-11-20T01:00:00+08:00')
+  await writeFile(join(dir, 'state.json'), JSON.stringify({
+    version: 1,
+    jobs: [legacyJob(nowMs, {
+      schedule: { kind: 'at', at: new Date(nowMs + 60_000).toISOString(), timezone: 'Asia/Shanghai' },
+      deliver: 'always',
+      target: { botId: 'bot-1', targetId: 'cron-1', channel: 'qq', chatType: 'group' },
+    })],
+  }))
+  const dshIm = fakeDshIm()
+  const runtime = startPlugin(fakeCtx({ service: dshIm.service }), {
+    stateDir: dir,
+    timezone: 'Asia/Shanghai',
+    allowGroup: false,
+  }, { now: () => new Date(nowMs) })
+
+  await runtime.ready
+  nowMs += 61_000
+  const outcome = await runtime.scheduler.tick()
+  assert.deepEqual(outcome.fired, [])
+  assert.deepEqual(outcome.skipped.map((entry) => entry.reason), ['group-disabled'])
+  assert.equal(dshIm.sent.length, 0)
+  assert.equal((await runtime.store.readRuns({ limit: 5 })).length, 0)
+  // A one-shot caught by the switch is finished, not postponed.
+  assert.notEqual(runtime.scheduler.getJob('imc-old').endedAt, undefined)
+})
+
+test('channel: onAvailable fires when dsh-im appears, and immediately when ready', async () => {
+  const services = {}
+  const ctx = { get: (name) => services[name] }
+  const channel = createLazyChannel(ctx, { channel: 'dshIm' }, null)
+  assert.equal(channel.available, false)
+  let hits = 0
+  channel.onAvailable(() => { hits += 1 })
+  assert.equal(hits, 0)
+
+  services.dshIm = {
+    contractVersion: 1,
+    send() {},
+    describeConversation() {},
+    createTarget() {},
+    listTargets() {},
+  }
+  assert.equal(channel.available, true)
+  assert.equal(hits, 1)
+  channel.onAvailable(() => { hits += 1 })
+  assert.equal(hits, 2)
+})
+
+test('apply: chat types are backfilled when dsh-im appears after startup', async () => {
+  const dir = await tempDir()
+  const nowMs = Date.parse('2026-11-20T01:00:00+08:00')
+  await writeFile(join(dir, 'state.json'), JSON.stringify({ version: 1, jobs: [legacyJob(nowMs)] }))
+  const services = {}
+  const runtime = startPlugin(fakeCtx({ services }), {
+    stateDir: dir,
+    timezone: 'Asia/Shanghai',
+  }, { now: () => new Date(nowMs) })
+
+  await runtime.ready
+  // The ready chain ran before dsh-im answered.
+  assert.equal(runtime.scheduler.getJob('imc-old').target.chatType, undefined)
+
+  const dshIm = fakeDshIm()
+  dshIm.service.listTargets = async (botId) => ({
+    botId,
+    channel: 'qq',
+    targets: [{ targetId: 'cron-1', kind: 'group', route: { groupOpenId: 'G' } }],
+  })
+  services.dshIm = dshIm.service
+  // Any channel use probes the backend; the hook then fills what it can.
+  assert.equal(runtime.channel.available, true)
+  await new Promise((resolve) => { setTimeout(resolve, 25) })
+  assert.equal(runtime.scheduler.getJob('imc-old').target.chatType, 'group')
+})
+
+test('apply: a channel that answers during startup still gets its backfill', async () => {
+  const dir = await tempDir()
+  const nowMs = Date.parse('2026-11-20T01:00:00+08:00')
+  await writeFile(join(dir, 'state.json'), JSON.stringify({ version: 1, jobs: [legacyJob(nowMs)] }))
+  const dshIm = fakeDshIm()
+  dshIm.service.listTargets = async (botId) => ({
+    botId,
+    channel: 'qq',
+    targets: [{ targetId: 'cron-1', kind: 'group', route: { groupOpenId: 'G' } }],
+  })
+  // dsh-im is already there when the plugin applies: the hook fires before the
+  // ready chain has loaded the state.
+  const runtime = startPlugin(fakeCtx({ service: dshIm.service }), {
+    stateDir: dir,
+    timezone: 'Asia/Shanghai',
+  }, { now: () => new Date(nowMs) })
+
+  await runtime.ready
+  assert.equal(runtime.scheduler.getJob('imc-old').target.chatType, 'group')
 })

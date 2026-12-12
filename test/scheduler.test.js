@@ -7,7 +7,7 @@ import { parseConfig } from '../config.js'
 import { createScheduler } from '../core/scheduler.js'
 import { Store } from '../core/store.js'
 
-async function setup({ config: configOverrides = {}, runner } = {}) {
+async function setup({ config: configOverrides = {}, runner, jobAllowed = null, logger = null } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'imcron-sched-'))
   const { config } = parseConfig({ stateDir: dir, pollSeconds: 5, ...configOverrides })
   const store = new Store(dir)
@@ -23,10 +23,11 @@ async function setup({ config: configOverrides = {}, runner } = {}) {
     store,
     config,
     runner: effectiveRunner,
-    logger: null,
+    logger,
     now: () => clock.now,
     pollMs: 1_000,
     freshWindowMs: 60_000,
+    jobAllowed,
   })
   return { dir, store, config, scheduler, calls, clock }
 }
@@ -584,4 +585,54 @@ test('scheduler: one unparseable schedule disables only that job', async () => {
   const second = await scheduler.tick()
   assert.deepEqual(second.fired, [])
   assert.equal(calls.length, 1)
+})
+
+test('scheduler: a job blocked by the gate is skipped, its slot consumed and logged once', async () => {
+  const logs = []
+  const logger = { info: (line) => logs.push(String(line)), warn() {}, error() {} }
+  const { scheduler, calls, clock } = await setup({
+    jobAllowed: () => ({ allowed: false, reason: 'group-disabled' }),
+    logger,
+  })
+  const base = clock.now.getTime()
+  await scheduler.upsertJob({
+    id: 'imc-gated',
+    name: '群任务',
+    schedule: { kind: 'every', unit: 'minute', count: 1, anchor: new Date(base - 90_000).toISOString() },
+    payload: { kind: 'notify', text: 'x' },
+    deliver: 'never',
+    enabled: true,
+    createdAt: new Date(base - 120_000).toISOString(),
+    lastFiredFor: new Date(base - 90_000).toISOString(),
+  })
+
+  const first = await scheduler.tick()
+  assert.deepEqual(first.fired, [])
+  assert.deepEqual(first.skipped.map((entry) => entry.reason), ['group-disabled'])
+  assert.equal(calls.length, 0)
+
+  clock.now = new Date(base + 60_000)
+  await scheduler.tick()
+  assert.equal(calls.length, 0)
+  // One notice per disabled period, not one per tick.
+  assert.equal(logs.filter((line) => /暂停执行/u.test(line)).length, 1)
+})
+
+test('scheduler: a blocked one-shot ends instead of waiting', async () => {
+  const { scheduler, clock, calls } = await setup({ jobAllowed: () => ({ allowed: false }) })
+  const due = clock.now.getTime() + 1_000
+  await scheduler.upsertJob(atJob(due))
+  clock.now = new Date(due + 1_000)
+  const result = await scheduler.tick()
+  assert.deepEqual(result.fired, [])
+  assert.equal(calls.length, 0)
+  assert.notEqual(scheduler.getJob('imc-at').endedAt, undefined)
+})
+
+test('scheduler: runNow refuses a job the gate blocks', async () => {
+  const { scheduler, clock, calls } = await setup({ jobAllowed: () => ({ allowed: false, reason: 'group-disabled' }) })
+  await scheduler.upsertJob(atJob(clock.now.getTime() + 60_000))
+  const outcome = await scheduler.runNow('imc-at', 'manual')
+  assert.deepEqual(outcome, { ok: false, reason: 'group-disabled' })
+  assert.equal(calls.length, 0)
 })

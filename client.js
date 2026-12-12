@@ -1431,7 +1431,7 @@ window.__ModuleLoader__.load({
               onChange: (event) => setAllowGroup(event.target.checked),
             }),
             '允许在这个聊天里使用定时任务（allowGroup）'),
-          h('small', { style: styles.hint }, '只对群聊有意义；这是初始化时快照下来的值，全局开关之后不再影响它。')),
+          h('small', { style: styles.hint }, '只对群聊有意义；这是初始化时快照下来的值，全局开关之后不再影响它。关掉后这个群的定时任务立即停止执行（槽位消费掉），重新打开从下一个排期点继续。')),
         h('div', { key: 'scriptDir', style: styles.field },
           h('span', { style: styles.label }, '脚本目录'),
           h('small', { style: styles.hint }, row.hasOwnScriptDir

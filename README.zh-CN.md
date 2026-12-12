@@ -252,7 +252,7 @@ dsh --profile web --dump-config | grep im-cron
 | `maxNotifyChars` | `2000` | 提醒文本上限（创建时校验） |
 | `maxJobs` / `maxJobsPerTarget` | `500` / `50` | 任务容量上限 |
 | `allowChannels` | 全部已支持渠道 | 允许创建任务的渠道（`qq`、`feishu`、`weixin`、`dingtalk`、`wecom`） |
-| `allowGroup` | `false` | 是否允许群聊建任务（**群聊里脚本载荷一律禁用**）；插件页可即时切换 |
+| `allowGroup` | `false` | 是否允许群聊建任务（**群聊里脚本载荷一律禁用**）；插件页可即时切换。关掉后该群**已存在的任务也会在到点时停止执行**：槽位被消费，重新打开后从下一个排期点继续，不补发关闭期间的 |
 | `jobs` | `[]` | 声明式任务，启动时按 id upsert（保留既有水位）。`command` 载荷的 `script` 和 `imcron_run` 一样在 `scriptDir` 内解析；脚本不存在、没有执行权限或在目录外时，该条会被跳过并 warn |
 | `agent.enabled` | `true` | 探测不到 `sessionController` 时只禁用 `agent` 载荷 |
 | `agent.timeoutSeconds` | `900` | agent 回合的**软截止** |
@@ -406,7 +406,7 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
 - 修改**只能在插件页**：聊天里改不了，工具也不会承诺能改。
 - 没有条目的 target 继续使用全局行，行为与旧版本完全一致。
 - 页面列出「有任务的 target」和「有条目的 target」的并集；没有条目的只读。
-- `allowGroup` 也一起快照，所以全局开关只是默认值、**不是总闸**：某个群初始化之后，只有它自己的开关说了算。
+- `allowGroup` 也一起快照，所以全局开关只是默认值、**不是总闸**：某个群初始化之后，只有它自己的开关说了算。两个开关都在**执行时**生效，不只在建任务时——关掉后该群立刻停止投递，`imcron_trigger` 也会被拒绝。
 - 修改在**下一次运行**生效；改 `cwd` 或 `agentPreset` 会让该聊天的任务会话重建一次。
 
 脚本目录同样按聊天分两级：
@@ -551,6 +551,7 @@ $DSH_HOME/im-cron/
 | 跑了但没收到，记录里是 `deliver.status: skipped` | `deliver.reason` 和任务的 `deliver` 策略 | `reason: no-output` = 脚本成功但没有任何输出（设计如此）；没有 reason = 策略是 `never`；`on-failure` 也会丢掉成功那次的输出——用 `imcron_update` 改成 `always` |
 | 跑了但没收到 | `runs.jsonl` 的 `deliver.status` / `error` | `bot-not-connected` 等重连；`unknown-target` → `needs-rebind`：修好目标后 `imcron_resume`（或改一次排期） |
 | 模型说"建不了任务" | 聊天是否在已支持渠道、`allowGroup`、`allowChannels` | 工具只在 IM 会话里可用 |
+| 群里的任务不跑了 | 该群的 `allowGroup`（聊天条目优先，否则全局）和日志里的 `暂停执行` | 开关是运行时闸门：关闭期间槽位被消费，重新打开后从下一个排期点继续 |
 | 模型没调 `imcron_*` | preset 是否屏蔽了工具 | 检查 profile / preset 的工具集 |
 | agent 任务一直跳过 | `result.reason` | `running` = 上一轮没结束；`busy` = 超出 `maxConcurrent` |
 | agent 报 `stuck` | 任务会话日志里的 `approval/asked` | 多半停在 `ask` 上无人应答；配 `danger-full-access` |
