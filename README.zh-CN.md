@@ -115,7 +115,7 @@ dsh --profile web --dump-config | grep im-cron
 `delivery=pending` 表示启动时没探测到 dsh-im（之后每次使用都会重新探测）：`notify` / `command` 仍会执行，投递保持 pending。
 
 > **主配置行（`im-cron`：`timezone`、`scriptDir`、`activeHours`、`jobs`、各种上限…）改后需要重启 DSH。**
-> 只有两处是热生效的：群聊开关，以及插件页里的「配置任务会话」（保存后下一次 agent 任务执行生效）。
+> 不重启即生效的有：群聊开关、agent 任务会话设置、每个聊天的独立设置，以及任务页上的暂停 / 恢复 / 删除。
 
 ---
 
@@ -136,7 +136,7 @@ dsh --profile web --dump-config | grep im-cron
 
 ## 工具
 
-10 个工具，全部在全局行 `im-cron-tools` 注册，任何 agent 都能看到。
+10 个工具，全部在全局行 `im-cron-tools` 注册；能否看到取决于会话的 preset（见[故障排查](#故障排查)）。
 
 | 工具 | 作用 | 关键参数 |
 |---|---|---|
@@ -145,7 +145,7 @@ dsh --profile web --dump-config | grep im-cron
 | `imcron_ask` | 到点跑一回合 | `prompt`、排期、`notify?`（`always`/`never`）、`timeoutSeconds?`、`maxRuns?` |
 | `imcron_init` | 给这个聊天建立一份上面这些设置的快照（只能在插件页改，聊天里改不了） | — |
 | `imcron_list` | 本聊天的任务、下次运行、上次结果 | — |
-| `imcron_update` | 改排期 / 文案 / `notify` / `maxRuns` | `id` + 上述字段 |
+| `imcron_update` | 改排期 / 文案 / 提示词 / `notify` / `maxRuns` | `id` + 上述字段 |
 | `imcron_remove` | 删任务（**不删投递目标**） | `id` |
 | `imcron_pause` / `imcron_resume` | 暂停 / 恢复 | `id` |
 | `imcron_trigger` | 立即执行一次，不改排期与水位 | `id` |
@@ -153,7 +153,7 @@ dsh --profile web --dump-config | grep im-cron
 行为约定：
 
 - 创建返回 `{ id, nextRunAt, nextRunLocal, next3 }`；`nextRunAt`/`next3` 是 UTC 瞬间，`nextRunLocal` 是同一个首次运行时刻在排期时区里的墙上时间（确认文案用的就是它），`next3` 让用户当场核对时间。
-- `imcron_update` 只改排期 / 文案 / `notify` / `maxRuns`；**载荷类型和目标不可改**，要换就删了重建。
+- `imcron_update` 只改排期 / 文案 / 提示词 / `notify` / `maxRuns`；**载荷类型和目标不可改**，要换就删了重建（提示词只对 agent 任务有效）。
 - 改排期会**重新锚定**（旧槽不再触发），并清除 `needs-rebind` 或 `invalid`，让任务重新可跑。只改文案不会清状态；修好目标（或载荷）后用 `imcron_resume`。
 - `imcron_resume` 也会清 `needs-rebind` 和 `invalid`。清 `invalid` 不等于修好载荷：下一次运行还会失败并记下原因，这是聊天里建的任务唯一能看见的信号（它的载荷没法通过工具修改）。
 - `imcron_list` 不返回 `sessionId`（只在 CLI `--verbose` 和 `runs.jsonl` 里），显示**启用 / 暂停 / 已结束**，需要重新绑定或载荷无效时给出提示。
@@ -248,7 +248,7 @@ dsh --profile web --dump-config | grep im-cron
 | `pollSeconds` | `30` | 兜底扫描间隔（不是触发精度，见[调度精度](#调度精度)） |
 | `activeHours` | 空（全天） | 执行时间窗 `{start, end, timezone?}` |
 | `defaultTimeoutSeconds` | `600` | 脚本默认超时 |
-| `endedRetentionHours` | `24` | 一次性任务结束后保留多久；`0` = 不清理 |
+| `endedRetentionHours` | `24` | 已结束任务保留多久——包括一次性任务、跑满 `maxRuns` 的、以及排期不再有后续的；`0` = 不清理 |
 | `maxNotifyChars` | `2000` | 提醒文本上限（创建时校验） |
 | `maxJobs` / `maxJobsPerTarget` | `500` / `50` | 任务容量上限 |
 | `allowChannels` | 全部已支持渠道 | 允许创建任务的渠道（`qq`、`feishu`、`weixin`、`dingtalk`、`wecom`） |
@@ -394,7 +394,7 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
     permissionPreset: workspace-write-strict
 ```
 
-也可以在 **Web → 插件 → dsh-im-cron → 配置任务会话** 里改。模型提供方 / 模型 / 推理等级从宿主的模型目录（`session/modelCatalog`）里选：一个按 provider 分组的模型列表，以及只列出所选模型支持档位的推理等级列表，两者都保留「跟随部署默认 / 跟随模型默认」。模型目录读不到时该表单回退成纯文本框，仍可手填保存。保存后**下一次 agent 任务执行**生效（字段是 Loader volatile，`agent-turn.js` 每轮重新读取）。模型 / 推理等级 / 权限档对**正在用的任务会话原地生效**；只有 `cwd`、`agentPreset` 变更或把模型改回「跟随部署默认」才重建会话。任务的模型设置不会改动部署默认模型。同一个弹窗里还有群聊开关。通知 / 脚本载荷不受影响。
+也可以在 **Web → 插件 → dsh-im-cron → 配置任务会话** 里改。模型提供方 / 模型 / 推理等级从宿主的模型目录（`session/modelCatalog`）里选：一个按 provider 分组的模型列表，以及只列出所选模型支持档位的推理等级列表，两者都保留「跟随部署默认 / 跟随模型默认」。模型目录读不到时该表单回退成纯文本框，仍可手填保存。保存后**下一次 agent 任务执行**生效（字段是 Loader volatile，`agent-turn.js` 每轮重新读取）。模型 / 推理等级对**正在用的任务会话原地生效**；`cwd`、`agentPreset` 变更、把模型改回「跟随部署默认」，以及**清空权限档**都会重建会话。任务的模型设置不会改动部署默认模型。同一个弹窗里还有群聊开关。通知 / 脚本载荷不受影响。
 
 ---
 
@@ -466,6 +466,8 @@ node cli.js log [--job <id>] [-n 50]      # runs.jsonl 尾部
 $DSH_HOME/im-cron/
   state.json              { version: 1, jobs: [...] }
   state.json.bak          上一次写入前的副本
+  *.corrupt-<ts>          被隔离的状态/设置文件（移动到这里，不会再被读取）
+  *.tmp-<pid>-<rand>      写入中的临时文件；残留的可以直接删
   targets.json            每个聊天的独立设置：label、allowGroup、任务会话覆盖
   targets.json.bak        上一次写入前的副本
   runs.jsonl              运行记录，一行一条
@@ -477,6 +479,8 @@ $DSH_HOME/im-cron/
 - `state.json` 损坏时**移动**成 `state.json.corrupt-<时间戳>`，然后从 `state.json.bak` 恢复（聊天里建的任务因此不会丢）；只有两份都不可用时才按空状态启动。注意：恢复会把「损坏前不久刚删掉的任务」一起带回来。
 - 存下来的任务如果排期算不出来（老版本写的、手工改过），会被标成 `state: invalid` 并跳过，而不是让整个调度循环停摆；`imcron_resume` 可以清掉该状态。
 - `runs.jsonl` 字段：`at`、`jobId`、`mode`、`occurrence`、`trigger`、`durationMs`、`result{kind,exit?,reason?}`、`deliver{status,attempts?,error?,reason?}`、`sessionId?`、`turn?`、`textTail?`。
+- 每个任务还带一份紧凑的 `lastRun`（`at`、`durationMs`、`result`、`deliver`），所以任务列表和 `imcron_list` 不依赖日志；`runs.jsonl` 仍是完整历史。
+- `textTail`（发出的最后 500 字）和 `result.detail`（失败输出，最多 4 000 字）意味着脚本输出会落盘：**不要让定时脚本打印密钥**，并把 `~/.dsh/im-cron` 当作敏感目录。可读范围跟随 OS 用户；沙箱限制的是写，不是读。
 
 ### 幂等
 
@@ -539,7 +543,7 @@ $DSH_HOME/im-cron/
 | 能发给谁 | 目标只能由当前会话反查，模型不能指定 bot / 聊天 |
 | 能发多少 | `maxJobs`、`maxJobsPerTarget`、`maxNotifyChars`，创建时校验 |
 | 能跑多少 | `agent.maxConcurrent`、同一任务单飞；`cron`/`every` 最小粒度 1 分钟（`at` 可到秒） |
-| 审计 | 每次运行与投递写 `runs.jsonl`（不含凭据） |
+| 审计 | 每次运行与投递写 `runs.jsonl`，**包含投递文本尾部（500 字）与失败输出（最多 4 000 字）** —— 脚本打印的密钥会落在这里；文件只有 DSH 用户本人可读（在 0700 的 `~/.dsh` 下） |
 
 ---
 

@@ -115,8 +115,7 @@ dsh --profile web --dump-config | grep im-cron
 `delivery=pending` means dsh-im was not detected at startup (it is probed again on every use): `notify` / `command` still run, delivery stays pending.
 
 > **Changing the main row (`im-cron`: `timezone`, `scriptDir`, `activeHours`, `jobs`, caps, …) needs a DSH restart.**
-> Two things are live: the group-chat switch, and the agent task-session settings on the Plugins page
-> (they take effect on the next agent run after saving).
+> Live without a restart: the group-chat switch, the agent task-session settings, the per-chat settings, and the pause / resume / delete actions on the jobs page.
 
 ---
 
@@ -137,7 +136,7 @@ Script payloads need the script placed in an allowed [script directory](#script-
 
 ## Tools
 
-Ten tools, all registered on the global row `im-cron-tools` and visible to any agent.
+Ten tools, all registered on the global row `im-cron-tools`. Visibility then depends on the session's preset (see [Troubleshooting](#troubleshooting)).
 
 | Tool | Purpose | Key arguments |
 |---|---|---|
@@ -146,7 +145,7 @@ Ten tools, all registered on the global row `im-cron-tools` and visible to any a
 | `imcron_ask` | run one turn on schedule | `prompt`, schedule, `notify?` (`always`/`never`), `timeoutSeconds?`, `maxRuns?` |
 | `imcron_init` | give this chat its own snapshot of the settings above (edited in the Plugins page, never from the chat) | — |
 | `imcron_list` | this chat's tasks, next run, last result | — |
-| `imcron_update` | change schedule / text / `notify` / `maxRuns` | `id` + the fields above |
+| `imcron_update` | change schedule / text / prompt / `notify` / `maxRuns` | `id` + the fields above |
 | `imcron_remove` | delete a task (**not** the delivery target) | `id` |
 | `imcron_pause` / `imcron_resume` | pause / resume | `id` |
 | `imcron_trigger` | run once now, without changing the schedule or the water mark | `id` |
@@ -154,7 +153,7 @@ Ten tools, all registered on the global row `im-cron-tools` and visible to any a
 Behavior notes:
 
 - Creation returns `{ id, nextRunAt, nextRunLocal, next3 }`; `nextRunAt`/`next3` are UTC instants, `nextRunLocal` is the same first run on the schedule's wall clock (what the confirmation shows), and `next3` lets the user confirm the time on the spot.
-- `imcron_update` changes schedule / text / `notify` / `maxRuns` only; **payload type and target cannot be changed** — delete and recreate.
+- `imcron_update` changes schedule / text / prompt / `notify` / `maxRuns` only; **payload type and target cannot be changed** — delete and recreate. A prompt edit only applies to `agent` tasks.
 - Changing the schedule **re-anchors** it (old slots never fire) and clears a `needs-rebind` delivery state or an `invalid` payload state, so the job runs again. A text-only update leaves both alone; fix the target (or the payload) and use `imcron_resume`.
 - `imcron_resume` also clears `needs-rebind` and `invalid`. Clearing `invalid` does not repair the payload: the next run fails again and records the reason, which is the only visible signal for a chat-created job whose payload cannot be edited.
 - `imcron_list` does not return `sessionId` (only CLI `--verbose` and `runs.jsonl` do), and renders **enabled / paused / finished**, plus a hint when a job needs a rebind or its payload is invalid.
@@ -249,7 +248,7 @@ Rules:
 | `pollSeconds` | `30` | fallback sweep interval (not trigger precision, see [Scheduling precision](#scheduling-precision)) |
 | `activeHours` | empty (all day) | execution window `{start, end, timezone?}` |
 | `defaultTimeoutSeconds` | `600` | default script timeout |
-| `endedRetentionHours` | `24` | how long a finished one-shot task is kept; `0` = never clean up |
+| `endedRetentionHours` | `24` | how long a finished task is kept — one-shot, `maxRuns` spent, or a schedule with no future occurrence; `0` = never clean up |
 | `maxNotifyChars` | `2000` | reminder text limit (checked at creation) |
 | `maxJobs` / `maxJobsPerTarget` | `500` / `50` | task count caps |
 | `allowChannels` | all supported channels | channels allowed to create tasks (`qq`, `feishu`, `weixin`, `dingtalk`, `wecom`) |
@@ -318,7 +317,7 @@ Run conventions:
 
 | `deliver` | Success | Failure |
 |---|---|---|
-| `always` | send the result; a `command` that printed nothing sends nothing (the run records `deliver.status: skipped`, `reason: no-output`); an empty `agent` answer sends `✅ <task> finished (no output)` | send `⚠️ <task> failed` + digest |
+| `always` | send the result; a `command` that printed nothing sends nothing (the run records `deliver.status: skipped`, `reason: no-output`); an empty `agent` answer sends `✅ <task> 完成（无输出）` (runtime strings are Chinese) | send `⚠️ <task> failed` + digest |
 | `on-failure` | send nothing | same as above |
 | `never` | send nothing | send nothing (only `runs.jsonl`) |
 
@@ -446,7 +445,7 @@ job does not cancel a run already in flight. The list is read when the dialog op
 - Only scheduled runs count: `imcron_trigger` does not consume the budget.
 - An interrupted run (process restart) **does** count.
 - `imcron_update` resets the counter when it changes `maxRuns`.
-- `imcron_list` shows progress: `ran 2/3`.
+- `imcron_list` shows progress: `已跑 2/3`.
 
 ---
 
@@ -474,12 +473,16 @@ $DSH_HOME/im-cron/
   runs.jsonl              run records, one per line
   workspace/              shared script directory (default; created by hand)
     <targetId>/           that chat's own script directory (created when enabled)
+  *.corrupt-<ts>          quarantined state/settings files (moved aside, never read)
+  *.tmp-<pid>-<rand>      in-flight writes; a leftover file is safe to delete
 ```
 
 - Writes are `tmp → fsync → rename`. `state.json.bak` is the file that was on disk before the current one — it is renamed into place, never copied, so it can only ever hold a complete state.
 - A corrupt `state.json` is moved to `state.json.corrupt-<timestamp>`; the plugin then recovers from `state.json.bak` (so chat-created tasks survive) and only starts empty when both copies are unusable. Note that a recovery also brings back a task deleted shortly before the corruption.
 - A stored task whose schedule cannot be computed (an older version, a hand edit) is marked `state: invalid` and skipped instead of stopping the whole scheduling loop; `imcron_resume` clears it.
 - `runs.jsonl` fields: `at`, `jobId`, `mode`, `occurrence`, `trigger`, `durationMs`, `result{kind,exit?,reason?}`, `deliver{status,attempts?,error?,reason?}`, `sessionId?`, `turn?`, `textTail?`.
+- Every job also carries a compact `lastRun` (`at`, `durationMs`, `result`, `deliver`) so the task list and `imcron_list` do not depend on the log; `runs.jsonl` remains the full history.
+- `textTail` (the last 500 characters that were delivered) and `result.detail` (failure output, capped at 4 000) mean script output ends up on disk: **do not print secrets from a scheduled script**, and treat `~/.dsh/im-cron` as sensitive. Read access follows the OS user; the sandbox restricts writes, not reads.
 
 ### Idempotency
 
@@ -542,7 +545,7 @@ Delivery errors are normalized before they leave the adapter:
 | Who can receive | the target is resolved from the current session; **the model cannot name a bot / chat** |
 | How much can be sent | `maxJobs`, `maxJobsPerTarget`, `maxNotifyChars`, checked at creation |
 | How much can run | `agent.maxConcurrent`, one run per task at a time; `cron` / `every` granularity is 1 minute (`at` can be per-second) |
-| Audit | every run and delivery is written to `runs.jsonl` (no credentials) |
+| Audit | every run and delivery is written to `runs.jsonl`, **including the delivered text tail (500 chars) and the failure output (up to 4 000 chars)** — a script that prints a secret writes it there; the file is only readable by the DSH user (it lives under `~/.dsh`, which is 0700) |
 
 ---
 
