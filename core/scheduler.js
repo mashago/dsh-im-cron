@@ -123,6 +123,7 @@ export function createScheduler({
     if (patch.state !== undefined) job.state = patch.state
     if (patch.endedAt !== undefined) job.endedAt = patch.endedAt
     if (patch.task !== undefined) job.task = patch.task
+    if (patch.lastRun !== undefined) job.lastRun = patch.lastRun
     if (patch.extra !== undefined) Object.assign(job, patch.extra)
   }
 

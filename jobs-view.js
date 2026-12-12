@@ -106,13 +106,16 @@ function rowOf(job, last, now, timezone, savedLabel = '') {
  */
 export async function collectJobs(service, now = new Date()) {
   const jobs = service.scheduler.listJobs()
-  const runs = await service.store.readRuns({ limit: 500 })
+  // Jobs record their own last run; only tasks that predate that field need the
+  // log, and the window is why the fallback is bounded to the newest 500 records.
+  const needsFallback = jobs.some((job) => job.lastRun === undefined)
+  const runs = needsFallback ? await service.store.readRuns({ limit: 500 }) : []
   const last = lastRuns(Array.isArray(runs) ? runs : [])
   const timezone = service.config?.timezone ?? hostTimezone(now)
   return jobs.map((job) => {
     const key = botChatUidOf(job.target)
     const savedLabel = key === null ? '' : (service.targetSettings?.get(key)?.label ?? '')
-    return rowOf(job, last.get(job.id), now, timezone, savedLabel)
+    return rowOf(job, job.lastRun ?? last.get(job.id), now, timezone, savedLabel)
   })
 }
 

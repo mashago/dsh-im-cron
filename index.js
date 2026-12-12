@@ -445,6 +445,7 @@ export async function applyDeclaredJobs(scheduler, config, logger, now = new Dat
       // A declared one-shot job that already ran must stay finished after a restart.
       ...(existing?.endedAt === undefined ? {} : { endedAt: existing.endedAt }),
       ...(existing?.task === undefined ? {} : { task: existing.task }),
+      ...(existing?.lastRun === undefined ? {} : { lastRun: existing.lastRun }),
     }
     await scheduler.upsertJob(job)
   }

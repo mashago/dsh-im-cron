@@ -493,3 +493,22 @@ test('jobs api: a full form fits, and an unauthenticated caller cannot probe met
   assert.equal(wrongMethod.status, 401)
   assert.equal(wrongMethod.json.code, 'unauthorized')
 })
+
+test('jobs view: a job that carries lastRun does not read the run log', async () => {
+  const service = makeService([
+    job({
+      lastRun: {
+        at: '2026-11-27T10:10:05.000Z',
+        durationMs: 12,
+        result: { kind: 'ok', exit: 0 },
+        deliver: { status: 'sent', attempts: 1 },
+      },
+    }),
+  ])
+  service.store.readRuns = async () => { throw new Error('the run log must not be read') }
+  const rows = await collectJobs(service, new Date('2026-11-27T10:20:00.000Z'))
+  assert.equal(rows[0].lastResult, 'ok')
+  assert.equal(rows[0].lastDeliver, 'sent')
+  assert.equal(rows[0].lastRunAt, '2026-11-27T10:10:05.000Z')
+  assert.equal(rows[0].lastDurationMs, 12)
+})

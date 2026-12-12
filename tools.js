@@ -773,14 +773,19 @@ function createToolRuntime(ctx) {
       const im = runtime()
       const target = await existingTarget(im, sessionIdOf(exec))
       if (target === null) return { ok: true, jobs: [] }
-      const runs = await im.store.readRuns({ limit: 500 })
+      const listed = jobsForTarget(im, target)
+      // Prefer the summary stored on the job; the log is only a fallback for
+      // tasks that predate it (and its window is the newest 500 records).
       const lastByJob = new Map()
-      for (const record of runs) {
-        if (record?.jobId !== undefined) lastByJob.set(record.jobId, record)
+      if (listed.some((job) => job.lastRun === undefined)) {
+        const runs = await im.store.readRuns({ limit: 500 })
+        for (const record of runs) {
+          if (record?.jobId !== undefined) lastByJob.set(record.jobId, record)
+        }
       }
       const now = new Date()
-      const jobs = jobsForTarget(im, target).map((job) => {
-        const last = lastByJob.get(job.id)
+      const jobs = listed.map((job) => {
+        const last = job.lastRun ?? lastByJob.get(job.id)
         let next = ''
         if (job.enabled !== false && job.state === undefined && job.endedAt === undefined) {
           try {

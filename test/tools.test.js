@@ -860,3 +860,18 @@ test('tools: a reminder name never carries terminal control characters', async (
   assert.ok(!/[\u0000-\u001f\u007f-\u009f]/u.test(name), JSON.stringify(name))
   assert.match(name, /hi.*there/u)
 })
+
+test('tools: list prefers the run summary stored on the job', async () => {
+  const { call, scheduler, store } = await harness()
+  const created = await call('imcron_remind', { text: '开会', cron: '0 9 * * *' })
+  const job = scheduler.getJob(created.id)
+  await scheduler.upsertJob({
+    ...job,
+    lastRun: { at: job.createdAt, durationMs: 5, result: { kind: 'ok' }, deliver: { status: 'sent' } },
+  })
+  // Every job of this chat carries lastRun, so the log must not be touched.
+  store.readRuns = async () => { throw new Error('the run log must not be read') }
+  const listed = await call('imcron_list')
+  assert.equal(listed.jobs[0].lastResult, 'ok')
+  assert.equal(listed.jobs[0].lastDeliver, 'sent')
+})

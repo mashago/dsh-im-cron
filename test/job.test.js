@@ -68,7 +68,13 @@ test('job: notify sends its text and records the run', async () => {
   assert.deepEqual(sent, [{ jobId: 'imc-test', text: '开会' }])
   assert.equal(record.result.kind, 'ok')
   assert.equal(record.deliver.status, 'sent')
-  assert.deepEqual(patch, {})
+  // The job keeps a compact copy so listing tasks never has to read the log.
+  assert.deepEqual(patch.lastRun, {
+    at: record.at,
+    durationMs: record.durationMs,
+    result: { kind: 'ok' },
+    deliver: { status: 'sent', attempts: 1 },
+  })
   const runs = await store.readRuns({ limit: 5 })
   assert.equal(runs.length, 1)
   assert.equal(runs[0].mode, 'notify')

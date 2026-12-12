@@ -136,6 +136,11 @@ test('apply: a declared command job fires and pushes through dshIm', async () =>
   assert.equal(dshIm.sent[0].botId, 'bot-1')
   assert.equal(dshIm.sent[0].targetId, 'cron-1')
 
+  // The run summary lives on the job, so listing tasks never reads the log.
+  const stored = runtime.scheduler.getJob('decl-hello')
+  assert.equal(stored.lastRun?.result?.kind, 'ok')
+  assert.equal(stored.lastRun?.deliver?.status, 'sent')
+
   const imCron = ctx.provided.get('imCron')
   assert.equal(imCron.version, 1)
   assert.equal(imCron.available, true)

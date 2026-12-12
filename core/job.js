@@ -285,6 +285,14 @@ export function createJobRunner({
     }
 
     record.textTail = clip(text, TEXT_TAIL_CHARS)
+    // Keep a compact copy on the job itself: listing tasks must not depend on how
+    // many runs fit in `runs.jsonl`. `runs.jsonl` stays the full history.
+    patch.lastRun = {
+      at: record.at,
+      durationMs: record.durationMs,
+      result: { ...result },
+      deliver: { ...record.deliver },
+    }
 
     try {
       await store.appendRun(record)
