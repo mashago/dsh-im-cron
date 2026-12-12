@@ -1315,7 +1315,7 @@ window.__ModuleLoader__.load({
     }
 
     /** Editor for one initialised target. Opens in its own window. */
-    function TargetEditor({ row, onChanged }) {
+    function TargetEditor({ row, onChanged, onClose }) {
       const [draft, setDraft] = React.useState(() => ({ ...row.settings, label: row.label }))
       const [allowGroup, setAllowGroup] = React.useState(row.settings.allowGroup === true)
       const [busy, setBusy] = React.useState(false)
@@ -1461,9 +1461,13 @@ window.__ModuleLoader__.load({
             type: 'button',
             style: styles.dangerButton,
             disabled: busy,
-            onClick: () => { void run({ action: 'restore' }, '') },
+            // Restoring deletes the entry, so there is nothing left to edit: close
+            // the window instead of leaving the old draft in place. Without this a
+            // chat that still has tasks keeps its row (read-only) and a stray
+            // "save" would write the deleted settings back.
+            onClick: () => { void run({ action: 'restore' }, '').then((ok) => { if (ok) onClose?.() }) },
           }, '恢复继承全局'),
-          h('small', { style: styles.hint }, '恢复继承全局会删除这条配置并关闭本窗口，脚本目录保留在磁盘上。')))
+          h('small', { style: styles.hint }, '删除这个聊天的独立设置，之后跟随全局默认；脚本目录和已有任务都会保留。如果它还有任务，列表里会继续留一行（显示为“继承全局”）。')))
     }
 
     function TargetsDialog({ onClose }) {
@@ -1577,7 +1581,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button', 'aria-label': '关闭', title: '关闭', style: styles.close, onClick: () => setEditingKey(null),
           }, '×')),
-        h(TargetEditor, { row: editingRow, onChanged: refresh }))))
+        h(TargetEditor, { row: editingRow, onChanged: refresh, onClose: () => setEditingKey(null) }))))
     }
 
     /** Page head: a button that opens the per-chat settings dialog. */
