@@ -586,7 +586,7 @@ JSON Lines: `<ISO time> [<module instance id>] <event> {<JSON>}`. **Two differen
 - Reminder text is limited at creation; script / model output is unbounded and chunked by dsh-im at 4500 characters.
 - With several instances sharing one `stateDir`, idempotency holds within a single process (startup recovery takes over leftover claims).
 - Feishu **topic groups are not supported**: every message there carries a `thread_id`, so the conversation is a `thread` the router rejects (`thread-unsupported`); dsh-im has no thread delivery target either. Plain Feishu groups work. weixin groups are rejected. dingtalk and wecom have not been tested against a real bot; Windows is statically checked only.
-- `runs.jsonl` is append-only and is scanned for `imcron_list`; a per-minute task grows it by roughly 0.25–0.5 GB per year. A daily task is negligible.
+- `runs.jsonl` is append-only; task lists read each job's own `lastRun` and only scan the log for tasks created before that field existed. A per-minute task grows the file by roughly 0.25–0.5 GB per year; a daily task is negligible.
 
 ---
 
