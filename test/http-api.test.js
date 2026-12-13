@@ -182,6 +182,35 @@ test('jobs api: connection.admit gates every request', async () => {
   assert.equal((await throwing.list(request)).status, 503)
 })
 
+test('jobs api: a Host-admitted Peer decides on DSH 0.3+ hosts', async () => {
+  const service = makeService([job()])
+  // No `connection` seam at all: the web server already authenticated the
+  // request and passes its Peer as the handler's third argument.
+  const handlers = createJobsHandlers(service, {})
+
+  const owned = await handlers.list(request, ownerPeer)
+  assert.equal(owned.status, 200)
+
+  const guest = await handlers.list(request, guestPeer)
+  assert.equal(guest.status, 403)
+  assert.equal(guest.body.code, 'forbidden')
+  assert.equal(service.calls.length, 0)
+
+  // No Peer and no admittance seam stays a hard 503, never public.
+  assert.equal((await handlers.list(request)).status, 503)
+
+  const webServer = fakeWebServer()
+  const ctx = { get: (name) => (name === 'webServer' ? webServer : undefined) }
+  const dispose = installJobsRoutes({ ctx, service })
+  const listed = await call(webServer.routes[0], { peer: ownerPeer })
+  assert.equal(listed.status, 200)
+  assert.equal((await call(webServer.routes[0], { peer: guestPeer })).status, 403)
+  // The 405 branch runs the same gate: a guest learns nothing about the path.
+  const wrongMethod = await call(webServer.routes[0], { method: 'POST', peer: guestPeer })
+  assert.equal(wrongMethod.status, 403)
+  dispose()
+})
+
 test('jobs api: the owner reads and mutates', async () => {
   const service = makeService([job()])
   const handlers = createJobsHandlers(service, {
@@ -260,7 +289,7 @@ function fakeReq({ method = 'GET', body } = {}) {
 
 async function call(route, options = {}) {
   const res = fakeRes()
-  await route.handler(fakeReq(options), res)
+  await route.handler(fakeReq(options), res, options.peer)
   return {
     status: res.statusCode,
     headers: res.result.headers,

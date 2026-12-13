@@ -64,9 +64,9 @@ Bot: Daily report ✍️
 | Item | Required | Version |
 |---|---|---|
 | Node.js | ✅ | `>= 24.9.0` (same as DSH) |
-| DeepSeek Harness | ✅ | `>= 0.2.2-rc.0 < 0.3.0` (enforced by `engines.dsh`) |
+| DeepSeek Harness | ✅ | `>= 0.2.2-rc.0 < 0.4.0` (enforced by `engines.dsh`); `0.3.0-rc.1` checked for loading, routes and the model catalog, delivery on a 0.3 host is untested |
 | pnpm | ✅ | any recent release; `dsh plugin` forwards its arguments to pnpm |
-| [`@xmanrui/dsh-im`](https://www.npmjs.com/package/@xmanrui/dsh-im) | **✅ for delivery** | `5.10.0` (the `dshIm` contract was verified against this version) |
+| [`@xmanrui/dsh-im`](https://www.npmjs.com/package/@xmanrui/dsh-im) | **✅ for delivery** | `5.13.1` (the `dshIm` contract, `contractVersion: 1`, was verified against 5.10.0 and 5.13.1) |
 | Platform | — | macOS and Linux tested (Ubuntu 22.04 / Node 24); Windows is statically checked only — the `command` payload accepts `.exe`/`.com` only (no shell, so no `.sh`/`.cmd`/`.bat`) |
 
 ---

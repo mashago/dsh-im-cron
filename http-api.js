@@ -75,7 +75,20 @@ async function readJsonBody(req, limit = MAX_BODY_BYTES) {
  *   request is refused rather than silently public.
  */
 export function createJobsHandlers(service, { now = () => new Date(), admit } = {}) {
-  const gate = (request) => {
+  /**
+   * Gate one request.
+   *
+   * DSH 0.3 authenticates named routes in `webServer` and hands the admitted
+   * Peer to the handler as its third argument, so that Peer decides alone.
+   * Older hosts pass no Peer and keep the `connection.admit` path.
+   * @param {object} request - the node request
+   * @param {object} [peer] - the admitted Peer on hosts that provide one
+   * @returns {null | {status: number, body: object}}
+   */
+  const gate = (request, peer) => {
+    if (peer !== undefined) {
+      return isOwner(peer) ? null : { status: 403, body: { ok: false, code: 'forbidden' } }
+    }
     if (typeof admit !== 'function') {
       return { status: 503, body: { ok: false, code: 'unavailable' } }
     }
@@ -98,12 +111,12 @@ export function createJobsHandlers(service, { now = () => new Date(), admit } = 
 
   return {
     /** Gate a request without touching a job; the adapter checks before reading a body. */
-    authorize(request) {
-      return gate(request)
+    authorize(request, peer) {
+      return gate(request, peer)
     },
 
-    async list(request) {
-      const denied = gate(request)
+    async list(request, peer) {
+      const denied = gate(request, peer)
       if (denied !== null) return denied
       try {
         const jobs = await collectJobs(service, now())
@@ -116,8 +129,8 @@ export function createJobsHandlers(service, { now = () => new Date(), admit } = 
       }
     },
 
-    async action(request, body) {
-      const denied = gate(request)
+    async action(request, body, peer) {
+      const denied = gate(request, peer)
       if (denied !== null) return denied
       if (body === null || typeof body !== 'object' || Array.isArray(body)) {
         return { status: 400, body: { ok: false, code: 'bad-request' } }
@@ -135,8 +148,8 @@ export function createJobsHandlers(service, { now = () => new Date(), admit } = 
       return { status, body: { ok: false, ...outcome } }
     },
 
-    async targets(request) {
-      const denied = gate(request)
+    async targets(request, peer) {
+      const denied = gate(request, peer)
       if (denied !== null) return denied
       try {
         const targets = await collectTargets(service, now())
@@ -149,8 +162,8 @@ export function createJobsHandlers(service, { now = () => new Date(), admit } = 
       }
     },
 
-    async targetAction(request, body) {
-      const denied = gate(request)
+    async targetAction(request, body, peer) {
+      const denied = gate(request, peer)
       if (denied !== null) return denied
       if (body === null || typeof body !== 'object' || Array.isArray(body)) {
         return { status: 400, body: { ok: false, code: 'bad-request' } }
@@ -176,12 +189,12 @@ function registerRoutes(webServer, admit, service) {
     disposes.push(webServer.register({
       kind: 'exact',
       path,
-      handler: async (req, res) => {
+      handler: async (req, res, peer) => {
         if (req.method !== method) {
           // Admit before answering 405: an unauthenticated caller must not be
           // able to tell a wrong method from a wrong path. A matching request
           // keeps its existing single admission (the handler gates it).
-          const denied = handlers.authorize(req)
+          const denied = handlers.authorize(req, peer)
           if (denied !== null) {
             sendJson(res, denied.status, denied.body)
             return
@@ -199,17 +212,17 @@ function registerRoutes(webServer, admit, service) {
             return
           }
         }
-        const outcome = await handle(req, body)
+        const outcome = await handle(req, body, peer)
         sendJson(res, outcome.status, outcome.body)
       },
     }))
   }
 
   try {
-    mount(JOBS_PATH, 'GET', (request) => handlers.list(request))
-    mount(JOBS_ACTION_PATH, 'POST', (request, body) => handlers.action(request, body))
-    mount(TARGETS_PATH, 'GET', (request) => handlers.targets(request))
-    mount(TARGET_ACTION_PATH, 'POST', (request, body) => handlers.targetAction(request, body))
+    mount(JOBS_PATH, 'GET', (request, _body, peer) => handlers.list(request, peer))
+    mount(JOBS_ACTION_PATH, 'POST', (request, body, peer) => handlers.action(request, body, peer))
+    mount(TARGETS_PATH, 'GET', (request, _body, peer) => handlers.targets(request, peer))
+    mount(TARGET_ACTION_PATH, 'POST', (request, body, peer) => handlers.targetAction(request, body, peer))
   } catch (error) {
     // Do not leave half a surface behind when a later path is taken.
     for (const dispose of disposes) {

@@ -13,7 +13,8 @@
  * a restart.
  *
  * The provider / model / reasoning-effort fields are chosen from the Host's
- * model catalog (`session/modelCatalog`) as one grouped menu plus an effort
+ * model catalog (`models/catalog` on DSH 0.3, `session/modelCatalog` before
+ * that) as one grouped menu plus an effort
  * menu that only lists the levels the chosen model offers, instead of free
  * text: a typo there fails `selectModel` and silently drops the whole pin.
  * Selections stay drafts until 「保存」, and if the catalog cannot be read the
@@ -730,13 +731,20 @@ window.__ModuleLoader__.load({
     }
 
     async function fetchCatalog(ctx) {
-      // `remote` and `remote.session` are declared in this plugin's inject list:
-      // Cordis rejects reading a service face off another service without it.
+      // DSH 0.3 moved the catalog from the session face to the `models`
+      // controller (`models/catalog`). Read the newer face through `ctx.get`
+      // so it stays out of the inject list: injecting a face this host does
+      // not provide would park the whole plugin waiting for it.
+      //
+      // `remote` and `remote.session` are declared in this plugin's inject
+      // list: Cordis rejects reading a service face off another service
+      // without it.
+      const models = typeof ctx?.get === 'function' ? ctx.get('remote.models') : undefined
       const session = ctx?.remote?.session
-      if (typeof session?.modelCatalog !== 'function') {
-        throw new Error(t('catalog.noModelCatalog'))
-      }
-      const response = await session.modelCatalog()
+      let response
+      if (typeof models?.catalog === 'function') response = await models.catalog()
+      else if (typeof session?.modelCatalog === 'function') response = await session.modelCatalog()
+      else throw new Error(t('catalog.noModelCatalog'))
       if (response !== null && typeof response === 'object' && response.ok === false) {
         const code = response.error?.code ?? 'catalog-failed'
         const message = response.error?.message ?? t('catalog.modelReadFailed')

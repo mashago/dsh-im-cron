@@ -156,11 +156,16 @@ test('client: a model without reasoning yields only the follow-default effort ro
  * reading `ctx.remote` or `ctx.remote.session` without declaring it in the
  * plugin's `inject` list throws instead of returning the service.
  */
-function fakeCtx(inject, { response, onEvent } = {}) {
+function fakeCtx(inject, { response, onEvent, models, legacy } = {}) {
   const face = {
-    modelCatalog: async () => response ?? { ok: true, value: catalogFixture },
+    modelCatalog: legacy ?? (async () => response ?? { ok: true, value: catalogFixture }),
   }
   const ctx = { inject }
+  if (models !== undefined) {
+    // DSH 0.3 exposes the catalog on the `models` controller; `ctx.get` reads
+    // it without adding a face the older host would wait on.
+    ctx.get = (name) => (name === 'remote.models' ? models : undefined)
+  }
   Object.defineProperty(ctx, 'remote', {
     enumerable: true,
     get() {
@@ -195,6 +200,40 @@ test('client: the catalog is read through the declared remote services', async (
   await assert.rejects(() => internals.fetchCatalog(fakeCtx(['slots', 'remote'])), /remote\.session" without inject/u)
   const catalog = await internals.fetchCatalog(fakeCtx(exports.inject))
   assert.equal(catalog.groups.length, 2)
+})
+
+test('client: DSH 0.3 reads the catalog from the models controller', async () => {
+  let legacyCalls = 0
+  let modernCalls = 0
+  const ctx = fakeCtx(exports.inject, {
+    models: {
+      catalog: async () => {
+        modernCalls += 1
+        return { ok: true, value: catalogFixture }
+      },
+    },
+    legacy: async () => {
+      legacyCalls += 1
+      return { ok: true, value: catalogFixture }
+    },
+  })
+  const catalog = await internals.fetchCatalog(ctx)
+  assert.equal(catalog.groups.length, 2)
+  assert.equal(modernCalls, 1)
+  assert.equal(legacyCalls, 0, 'the legacy session face must not be called when models/catalog exists')
+})
+
+test('client: older hosts keep reading the session face when no models controller exists', async () => {
+  let legacyCalls = 0
+  const ctx = fakeCtx(exports.inject, {
+    legacy: async () => {
+      legacyCalls += 1
+      return { ok: true, value: catalogFixture }
+    },
+  })
+  const catalog = await internals.fetchCatalog(ctx)
+  assert.equal(catalog.groups.length, 2)
+  assert.equal(legacyCalls, 1)
 })
 
 test('client: apply follows the Host events that can change the catalog', () => {
