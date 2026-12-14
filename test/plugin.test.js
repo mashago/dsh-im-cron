@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -696,6 +696,28 @@ test('apply: the IM schedule guard works even when dsh-im resolves late', async 
   )
   assert.equal(blocked.isError, true)
   runtime.stop()
+})
+
+test('plugin: the default task-session and script directories exist after startup', async () => {
+  const dir = await tempDir()
+  const runtime = startPlugin(fakeCtx(), { stateDir: dir })
+  try {
+    assert.ok((await stat(join(dir, 'agent'))).isDirectory())
+    assert.ok((await stat(join(dir, 'workspace'))).isDirectory())
+  } finally {
+    runtime.stop()
+  }
+})
+
+test('plugin: a configured script directory is not created at startup', async () => {
+  const dir = await tempDir()
+  const custom = join(dir, 'custom-scripts')
+  const runtime = startPlugin(fakeCtx(), { stateDir: dir, scriptDir: custom })
+  try {
+    await assert.rejects(() => stat(custom), (error) => error.code === 'ENOENT')
+  } finally {
+    runtime.stop()
+  }
 })
 
 test('plugin config: allowGroup defaults to off and stays live through the Loader reference', () => {

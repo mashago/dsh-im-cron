@@ -268,8 +268,9 @@ export function parseConfig(raw = {}, { env = process.env, home = homedir() } = 
     ? resolve(expandHomePath(config.stateDir, home))
     : join(resolveDshHome(env, home), 'im-cron')
 
-  // The command payload runs a script from here. The plugin never creates the
-  // directory: an absent directory simply means no script can be scheduled yet.
+  // The command payload runs a script from here. The built-in default is
+  // created at startup (empty simply means nothing to schedule yet); a
+  // configured location is left alone, so a missing mount stays visible.
   config.scriptDir = config.scriptDir
     ? resolve(expandHomePath(config.scriptDir, home))
     : join(config.stateDir, 'workspace')

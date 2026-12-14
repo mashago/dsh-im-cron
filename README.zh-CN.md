@@ -243,7 +243,7 @@ dsh --profile web --dump-config | grep im-cron
 |---|---|---|
 | `channel` | `dshIm` | 渠道标识（当前仅 dsh-im） |
 | `stateDir` | `$DSH_HOME/im-cron` | 状态目录 |
-| `scriptDir` | `<stateDir>/workspace` | 脚本目录，见[脚本载荷](#脚本载荷)。**插件不创建它**；开头的 `~` 会展开成家目录 |
+| `scriptDir` | `<stateDir>/workspace` | 脚本目录，见[脚本载荷](#脚本载荷)。**默认位置在启动时自动创建**（空目录就等于还没有可调度的脚本）；显式配置的路径不会被创建。开头的 `~` 会展开成家目录 |
 | `timezone` | 宿主时区 | 排期解析 / 展示的默认时区 |
 | `pollSeconds` | `30` | 兜底扫描间隔（不是触发精度，见[调度精度](#调度精度)） |
 | `activeHours` | 空（全天） | 执行时间窗 `{start, end, timezone?}` |

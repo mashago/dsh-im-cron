@@ -6,6 +6,8 @@
  * DSH keeps running.
  */
 import { createHash } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { ConfigError, DEFAULT_CONFIG, hostTimezone, parseConfig } from './config.js'
 import { Store } from './core/store.js'
@@ -483,6 +485,31 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
   // default values. Per-field fallback remains available to the CLI, which uses
   // parseConfig directly.
   if (degraded) throw new ConfigError(warnings)
+
+  // An `agent` task creates its session in `<stateDir>/agent` unless a setting
+  // says otherwise, and a session cannot be created in a directory that does not
+  // exist. Make it once per start so the first scheduled run never depends on
+  // the operator having created it by hand.
+  if (config.agent?.enabled !== false) {
+    const taskDir = join(config.stateDir, 'agent')
+    try {
+      mkdirSync(taskDir, { recursive: true })
+    } catch (error) {
+      logger.warn?.(`[im-cron] 无法创建任务会话目录 ${taskDir}：${String(error?.message ?? error)}`)
+    }
+  }
+
+  // Create the shared script directory only when it is the built-in default. A
+  // configured path is operator territory: inventing it would hide a mount that
+  // failed to attach behind an empty directory.
+  const defaultScriptDir = join(config.stateDir, 'workspace')
+  if (config.scriptDir === defaultScriptDir) {
+    try {
+      mkdirSync(defaultScriptDir, { recursive: true })
+    } catch (error) {
+      logger.warn?.(`[im-cron] 无法创建脚本目录 ${defaultScriptDir}：${String(error?.message ?? error)}`)
+    }
+  }
 
   // The Loader's resolved config object: a volatile save updates these
   // references in place, so the group switch needs no restart.

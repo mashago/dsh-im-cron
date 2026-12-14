@@ -243,7 +243,7 @@ Rules:
 |---|---|---|
 | `channel` | `dshIm` | channel id (only dsh-im today) |
 | `stateDir` | `$DSH_HOME/im-cron` | state directory |
-| `scriptDir` | `<stateDir>/workspace` | script directory, see [Script payload](#script-payload). **The plugin does not create it**. A leading `~` expands to the home directory |
+| `scriptDir` | `<stateDir>/workspace` | script directory, see [Script payload](#script-payload). **The built-in default is created at startup** (an empty one simply has nothing to schedule yet); a configured path is not created. A leading `~` expands to the home directory |
 | `timezone` | host time zone | default zone for parsing / displaying schedules |
 | `pollSeconds` | `30` | fallback sweep interval (not trigger precision, see [Scheduling precision](#scheduling-precision)) |
 | `activeHours` | empty (all day) | execution window `{start, end, timezone?}` |
