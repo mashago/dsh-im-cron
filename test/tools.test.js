@@ -287,12 +287,25 @@ test('tools: run refuses a non-executable script', async () => {
   )
 })
 
-test('tools: a group chat refuses the command payload entirely', async () => {
-  const { call } = await harness({ chatType: 'group', config: { allowGroup: true } })
+test('tools: a group chat refuses the command payload until its own switch is on', async () => {
+  const { call, imCron, targetSettings } = await harness({ chatType: 'group', config: { allowGroup: true } })
   await assert.rejects(
     () => call('imcron_run', { script: 'echo.sh', cron: '0 9 * * *' }),
     (error) => error.code === 'command-not-allowed-in-group',
   )
+
+  const target = await imCron.channel.describeTarget('session-chat-1')
+  // A different chat's setting must not leak in: the gate reads this target only.
+  await targetSettings.upsert({ botId: 'bot-1', targetId: 'someone-else' }, { allowGroupScript: true })
+  await assert.rejects(
+    () => call('imcron_run', { script: 'echo.sh', cron: '0 9 * * *' }),
+    (error) => error.code === 'command-not-allowed-in-group',
+  )
+
+  await targetSettings.upsert(target, { allowGroupScript: true })
+  const created = await call('imcron_run', { script: 'echo.sh', cron: '0 9 * * *' })
+  assert.equal(created.ok, true)
+  assert.equal(imCron.scheduler.getJob(created.id).target.chatType, 'group')
 })
 
 test('tools: remind validates text length and empty payloads', async () => {
@@ -775,6 +788,7 @@ test('tools: imcron_init snapshots the global row and is idempotent', async () =
     assert.equal(entry.cwd, '/global-cwd')
     assert.equal(entry.model, 'global-model')
     assert.equal(entry.allowGroup, false)
+    assert.equal(entry.allowGroupScript, false)
     assert.equal(typeof entry.label, 'string')
     assert.equal(entry.chatSourceInfo.channel, 'qq')
 

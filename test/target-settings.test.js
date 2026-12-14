@@ -7,6 +7,7 @@ import {
   MARKER_NAME,
   TargetSettings,
   allowGroupOf,
+  allowGroupScriptOf,
   dirNameFor,
   ensureScriptDir,
   botChatUidOf,
@@ -137,6 +138,22 @@ test('target-settings: allowGroup and scriptDir fall back independently', () => 
   assert.equal(scriptDirFor(undefined, '/shared'), '/shared')
   assert.equal(scriptDirFor({ scriptDir: '' }, '/shared'), '/shared')
   assert.equal(scriptDirFor({ scriptDir: '/own' }, '/shared'), '/own')
+})
+
+test('target-settings: the group script switch is off unless a real true was saved', async () => {
+  assert.equal(allowGroupScriptOf(undefined), false)
+  assert.equal(allowGroupScriptOf({ allowGroupScript: null }), false)
+  assert.equal(allowGroupScriptOf({ allowGroupScript: false }), false)
+  assert.equal(allowGroupScriptOf({ allowGroupScript: 'true' }), false)
+  assert.equal(allowGroupScriptOf({ allowGroupScript: true }), true)
+
+  const { settings } = await tempSettings()
+  await settings.load()
+  await settings.upsert(TARGET, { allowGroupScript: true })
+  assert.equal(settings.get(botChatUidOf(TARGET)).allowGroupScript, true)
+  // Anything that is not a boolean normalises back to "unset" rather than truthy.
+  await settings.upsert(TARGET, { allowGroupScript: 'yes' })
+  assert.equal(settings.get(botChatUidOf(TARGET)).allowGroupScript, null)
 })
 
 test('target-settings: labelFor uses senderName for a dm and never a group name', () => {

@@ -116,6 +116,17 @@ export function allowGroupOf(entry, fallback) {
   return fallback === true
 }
 
+/**
+ * Whether this chat may create script (`command`) tasks although it is a group.
+ *
+ * Group chats are multi-user, so the answer defaults to "no" and only the chat's
+ * own settings page can turn it on. There is no global counterpart: a deployment
+ * switch would read as one broad permission over every group at once.
+ */
+export function allowGroupScriptOf(entry) {
+  return entry !== undefined && entry !== null && entry.allowGroupScript === true
+}
+
 /** The target's own script directory, else the shared one. */
 export function scriptDirFor(entry, globalScriptDir) {
   const own = typeof entry?.scriptDir === 'string' ? entry.scriptDir.trim() : ''
@@ -168,6 +179,7 @@ function normalizeEntry(raw) {
   // Preset names live in the deployment's permission table, not here; an unknown
   // value is reported by the run, never silently dropped.
   entry.allowGroup = typeof raw.allowGroup === 'boolean' ? raw.allowGroup : null
+  entry.allowGroupScript = typeof raw.allowGroupScript === 'boolean' ? raw.allowGroupScript : null
   return entry
 }
 

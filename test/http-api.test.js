@@ -400,7 +400,7 @@ test('jobs api: authorization is available without a body', () => {
 test('targets api: the list is the union of job targets and saved entries', async () => {
   const service = makeService([job()])
   service.targetSettings = makeTargetSettings([
-    { botId: 'bot-1', targetId: 'cron-b', channel: 'qq', label: '只有配置', allowGroup: null, scriptDir: '' },
+    { botId: 'bot-1', targetId: 'cron-b', channel: 'qq', label: '只有配置', allowGroup: null, allowGroupScript: true, scriptDir: '' },
   ])
   const handlers = createJobsHandlers(service, { admit: admitOwner, now: () => new Date('2026-11-27T10:20:00.000Z') })
   const listed = await handlers.targets(request)
@@ -417,6 +417,11 @@ test('targets api: the list is the union of job targets and saved entries', asyn
   assert.equal(fromEntry.initialized, true)
   assert.equal(fromEntry.label, '只有配置')
   assert.equal(fromEntry.jobCount, 0)
+  // Own value for the form, effective value for the row.
+  assert.equal(fromEntry.settings.allowGroupScript, true)
+  assert.equal(fromEntry.allowGroupScript, true)
+  assert.equal(fromJob.settings.allowGroupScript, null)
+  assert.equal(fromJob.allowGroupScript, false)
 })
 
 test('targets api: save merges, restore removes, unknown settings are rejected', async () => {
@@ -435,6 +440,18 @@ test('targets api: save merges, restore removes, unknown settings are rejected',
   })
   assert.equal(partial.status, 200)
   assert.equal(service.targetSettings.get('bot-1:cron-a').cwd, '/srv/x')
+
+  const scriptAllowed = await handlers.targetAction(request, {
+    botId: 'bot-1', targetId: 'cron-a', allowGroupScript: true,
+  })
+  assert.equal(scriptAllowed.status, 200)
+  assert.equal(service.targetSettings.get('bot-1:cron-a').allowGroupScript, true)
+
+  const badScript = await handlers.targetAction(request, {
+    botId: 'bot-1', targetId: 'cron-a', allowGroupScript: 'yes',
+  })
+  assert.equal(badScript.status, 400)
+  assert.equal(badScript.body.code, 'bad-allow-group-script')
 
   const rejected = await handlers.targetAction(request, {
     botId: 'bot-1', targetId: 'cron-a', settings: { nonsense: 'x' },

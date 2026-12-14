@@ -18,6 +18,7 @@ import {
   MAX_LABEL_LENGTH,
   SETTING_FIELDS,
   allowGroupOf,
+  allowGroupScriptOf,
   clipLabel,
   dirNameFor,
   ensureScriptDir,
@@ -48,6 +49,7 @@ function pickSettings(entry) {
   const out = {}
   for (const field of SETTING_FIELDS) out[field] = entry?.[field] ?? ''
   out.allowGroup = typeof entry?.allowGroup === 'boolean' ? entry.allowGroup : null
+  out.allowGroupScript = typeof entry?.allowGroupScript === 'boolean' ? entry.allowGroupScript : null
   return out
 }
 
@@ -68,6 +70,7 @@ function rowOf(row, global, service) {
     settings: pickSettings(entry),
     effective: mergeSettings(global, entry),
     allowGroup: allowGroupOf(entry, typeof service.isGroupAllowed === 'function' ? service.isGroupAllowed() : false),
+    allowGroupScript: allowGroupScriptOf(entry),
     scriptDir: ownScriptDir,
     hasOwnScriptDir: ownScriptDir !== '',
     scriptDirMissing: false,
@@ -159,7 +162,7 @@ function normalizeSettingPatch(settings) {
  * and never touches the script directory, which may still hold user scripts.
  *
  * @param {object} service - the imCron service
- * @param {object} body - `{ action, botId, targetId, channel?, settings?, label?, allowGroup?, enableScriptDir? }`
+ * @param {object} body - `{ action, botId, targetId, channel?, settings?, label?, allowGroup?, allowGroupScript?, enableScriptDir? }`
  * @returns {Promise<{ok: true, ...} | {ok: false, code: string, detail?: string}>}
  */
 export async function applyTargetAction(service, body = {}) {
@@ -189,6 +192,11 @@ export async function applyTargetAction(service, body = {}) {
   if (body.allowGroup !== undefined) {
     if (typeof body.allowGroup !== 'boolean') return { ok: false, code: 'bad-allow-group' }
     patch.allowGroup = body.allowGroup
+  }
+
+  if (body.allowGroupScript !== undefined) {
+    if (typeof body.allowGroupScript !== 'boolean') return { ok: false, code: 'bad-allow-group-script' }
+    patch.allowGroupScript = body.allowGroupScript
   }
 
   if (body.enableScriptDir !== undefined) {

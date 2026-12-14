@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
      */
     const STRINGS = Object.freeze({
       zh: Object.freeze({
-      "field.cwd": "工作目录",
+      "field.cwd": "agent任务会话工作目录",
       "field.cwd.hint": "默认 = 插件目录下的 agent/（通常 ~/.dsh/im-cron/agent）",
       "field.preset.hint": "默认 = 部署默认 preset（通常是 standard）",
       "field.provider": "模型提供方",
@@ -43,7 +43,7 @@ window.__ModuleLoader__.load({
       "field.model.hint": "默认 = 部署默认模型",
       "field.effort": "推理等级",
       "field.effort.hint": "默认 = provider 默认档",
-      "field.permission": "任务会话权限档",
+      "field.permission": "agent任务会话权限",
       "field.permission.hint": "默认 = 部署默认权限档",
       "permission.fallback.ws": "workspace-write（沙箱内，需审批）",
       "permission.fallback.wsHint": "无人值守时会挂到超时",
@@ -82,7 +82,7 @@ window.__ModuleLoader__.load({
       "settings.intro": "保存后下一次任务执行即生效：模型 / 思考强度 / 权限档原地生效；只有 cwd、preset 或改回「跟随部署默认」会重建会话。任务模型不会改动部署默认模型。留空 = 使用下方标注的默认值。",
       "catalog.permissionError": "权限目录读取失败：{error}（显示的是内置回退列表）",
       "settings.groupSwitch": "允许在群聊里使用定时任务",
-      "settings.groupSwitchHint": "随「保存」一起提交；关闭后群聊里无法创建任务（脚本任务在群聊里始终禁用）。拨动后需点保存。",
+      "settings.groupSwitchHint": "随「保存」一起提交；关闭后没有独立配置的群聊无法创建任务，有独立配置的聊天看它自己的开关。脚本任务另需该聊天的「允许在这个群里创建脚本任务」。拨动后需点保存。",
       "common.saving": "保存中…",
       "common.save": "保存",
       "settings.saved": "已保存，下次任务执行时生效",
@@ -168,6 +168,8 @@ window.__ModuleLoader__.load({
       "targets.followGlobalModel": "跟随全局 / 模型默认",
       "targets.allowGroup": "允许在这个聊天里使用定时任务（allowGroup）",
       "targets.allowGroupHint": "只对群聊有意义；这是初始化时快照下来的值，全局开关之后不再影响它。关掉后这个群的定时任务立即停止执行（槽位消费掉），重新打开从下一个排期点继续。",
+      "targets.allowGroupScript": "允许在这个群里创建脚本任务",
+      "targets.allowGroupScriptHint": "只对群聊有意义，默认关闭。打开后这个群可以建脚本任务；脚本仍只能来自脚本目录（本聊天目录优先，再共享目录），不经 shell。群定时任务总开关关闭时依然建不了。",
       "targets.scriptDir": "脚本目录",
       "targets.scriptDirOwnLong": "独立目录：{dir}{missing}",
       "targets.scriptDirSharedHint": "共享目录：聊天只能读引用，脚本由 operator 放置",
@@ -203,7 +205,7 @@ window.__ModuleLoader__.load({
       "targets.scriptDirMissing": "（目录缺失，建议重建）",
       }),
       en: Object.freeze({
-      "field.cwd": "Working directory",
+      "field.cwd": "Agent task session working directory",
       "field.cwd.hint": "Default = agent/ inside the plugin directory (usually ~/.dsh/im-cron/agent)",
       "field.preset.hint": "Default = the deployment's preset (usually standard)",
       "field.provider": "Provider",
@@ -212,7 +214,7 @@ window.__ModuleLoader__.load({
       "field.model.hint": "Default = the deployment's model",
       "field.effort": "Reasoning effort",
       "field.effort.hint": "Default = the provider's default",
-      "field.permission": "Task session permission preset",
+      "field.permission": "Agent task session permission",
       "field.permission.hint": "Default = the deployment's permission preset",
       "permission.fallback.ws": "workspace-write (sandboxed, asks for approval)",
       "permission.fallback.wsHint": "Unattended runs hang until the timeout",
@@ -251,7 +253,7 @@ window.__ModuleLoader__.load({
       "settings.intro": "Takes effect on the next agent run: model, reasoning effort and permission preset apply in place; only cwd, preset, or going back to \"follow deployment default\" rebuild the session. A task model never changes the deployment default. Empty = use the default shown below.",
       "catalog.permissionError": "Could not read the permission catalog: {error} (showing the built-in fallback list)",
       "settings.groupSwitch": "Allow scheduled tasks in group chats",
-      "settings.groupSwitchHint": "Submitted with \"Save\"; while off, group chats cannot create tasks (script tasks stay disabled in groups). Toggle, then save.",
+      "settings.groupSwitchHint": "Submitted with \"Save\"; while off, group chats without their own settings cannot create tasks, and a chat with its own settings follows its own switch. Script tasks additionally need that chat's \"allow script tasks\" switch. Toggle, then save.",
       "common.saving": "Saving…",
       "common.save": "Save",
       "settings.saved": "Saved; applies on the next task run",
@@ -337,6 +339,8 @@ window.__ModuleLoader__.load({
       "targets.followGlobalModel": "Follow global / model default",
       "targets.allowGroup": "Allow scheduled tasks in this chat (allowGroup)",
       "targets.allowGroupHint": "Only meaningful for group chats; this value was snapshotted on init, so the global switch no longer affects it. Turning it off stops this group's scheduled tasks immediately (slots are consumed); turning it back on resumes at the next occurrence.",
+      "targets.allowGroupScript": "Allow script tasks in this group",
+      "targets.allowGroupScriptHint": "Only meaningful in a group chat; off by default. When on, this group can create script tasks. Scripts still come from the script directories (this chat's own first, then the shared one) and never run through a shell. The group task switch must also be on.",
       "targets.scriptDir": "Script directory",
       "targets.scriptDirOwnLong": "Own directory: {dir}{missing}",
       "targets.scriptDirSharedHint": "Shared directory: the chat may reference scripts, the operator places them",
@@ -440,7 +444,7 @@ window.__ModuleLoader__.load({
         display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '14px',
         paddingTop: '12px', borderTop: '1px solid var(--dsh-border, #c9ced6)',
       },
-      targetHead: { fontSize: '13px', fontWeight: 600 },
+      targetHead: { fontSize: '13px', fontWeight: 600, overflowWrap: 'anywhere' },
       statusGroup: { display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' },
       statusHead: { fontSize: '12px', opacity: 0.7 },
       jobRow: {
@@ -450,7 +454,7 @@ window.__ModuleLoader__.load({
       },
       jobMain: { display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 },
       jobTitle: { fontSize: '13px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' },
-      jobMeta: { fontSize: '12px', opacity: 0.7 },
+      jobMeta: { fontSize: '12px', opacity: 0.7, wordBreak: 'break-all' },
       jobPreview: {
         fontSize: '12px', opacity: 0.9, maxWidth: '560px',
         overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -470,8 +474,10 @@ window.__ModuleLoader__.load({
         border: '1px solid var(--dsh-border, #c9ced6)', background: 'transparent', color: 'inherit',
       },
       row: { display: 'flex', alignItems: 'center', gap: '12px' },
-      button: { padding: '6px 14px', borderRadius: '6px', border: '1px solid var(--dsh-border, #c9ced6)', cursor: 'pointer' },
-      title: { margin: 0, fontSize: '15px' },
+      wrapRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px' },
+      wrapHint: { flex: '1 1 220px', minWidth: 0, fontSize: '12px', opacity: 0.7 },
+      button: { padding: '6px 14px', borderRadius: '6px', border: '1px solid var(--dsh-border, #c9ced6)', cursor: 'pointer', fontSize: '13px' },
+      title: { margin: 0, fontSize: '15px', overflowWrap: 'anywhere' },
       note: { margin: 0, fontSize: '12px', opacity: 0.7 },
       overlay: {
         position: 'fixed', inset: 0, zIndex: 1000, padding: '24px',
@@ -484,10 +490,11 @@ window.__ModuleLoader__.load({
         background: 'var(--dsh-surface, Canvas)', color: 'inherit',
         border: '1px solid color-mix(in srgb, CanvasText 18%, transparent)',
       },
-      dialogHead: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginBottom: '6px' },
+      dialogHead: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px', marginBottom: '6px' },
+      dialogHeadMain: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: 1 },
+      dialogMeta: { fontSize: '12px', opacity: 0.7, wordBreak: 'break-all' },
       groupBox: {
-        marginTop: '18px', paddingTop: '16px', display: 'flex', flexDirection: 'column', gap: '6px',
-        borderTop: '1px solid var(--dsh-border, #c9ced6)',
+        marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '6px',
       },
       checkboxLabel: { display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600, fontSize: '13px' },
       close: { border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', fontSize: '18px', lineHeight: 1, opacity: 0.6, padding: '4px 6px' },
@@ -1188,15 +1195,6 @@ window.__ModuleLoader__.load({
         showHeading ? h('h3', { style: styles.title }, t('settings.section')) : null,
         h('p', { style: styles.note }, t('settings.intro')),
         textField('cwd'),
-        textField('agentPreset'),
-        catalogReady ? modelField() : catalogNote,
-        catalogReady ? null : textField('provider'),
-        catalogReady ? null : textField('model'),
-        catalogReady ? effortField() : textField('reasoningEffort'),
-        warnings.length === 0
-          ? null
-          : h('div', { key: 'warnings', style: fieldStyle },
-            ...warnings.map((warning, index) => h('p', { key: `warning:${index}`, style: styles.warn }, warning))),
         h('div', { key: 'permissionPreset', style: fieldStyle },
           h('span', { style: styles.label }, t(permissionLabelKey)),
           h(Picker, {
@@ -1208,6 +1206,15 @@ window.__ModuleLoader__.load({
           h('small', { style: styles.hint }, permissionState.error === null
             ? t(permissionHintKey)
             : t('catalog.permissionError', { error: permissionState.error }))),
+        textField('agentPreset'),
+        catalogReady ? modelField() : catalogNote,
+        catalogReady ? null : textField('provider'),
+        catalogReady ? null : textField('model'),
+        catalogReady ? effortField() : textField('reasoningEffort'),
+        warnings.length === 0
+          ? null
+          : h('div', { key: 'warnings', style: fieldStyle },
+            ...warnings.map((warning, index) => h('p', { key: `warning:${index}`, style: styles.warn }, warning))),
         group === undefined ? null : h('div', { style: styles.groupBox },
           h('label', { style: styles.checkboxLabel },
             h('input', {
@@ -1218,8 +1225,8 @@ window.__ModuleLoader__.load({
             }),
             t('settings.groupSwitch')),
           h('small', { style: styles.hint }, t('settings.groupSwitchHint'))),
-        h('div', { style: styles.row },
-          h('button', { type: 'submit', disabled, style: styles.button }, status === 'saving' ? t('common.saving') : t('common.save')),
+        h('div', { style: styles.wrapRow },
+          h('button', { type: 'submit', disabled, style: { ...styles.button, flex: 'none', whiteSpace: 'nowrap' } }, status === 'saving' ? t('common.saving') : t('common.save')),
           status === 'saved' ? h('span', { style: styles.hint }, t('settings.saved')) : null,
           status === 'failed' ? h('span', { style: styles.hint }, t('common.saveFailed')) : null))
     }
@@ -1691,6 +1698,7 @@ window.__ModuleLoader__.load({
     function TargetEditor({ row, onChanged, onClose }) {
       const [draft, setDraft] = React.useState(() => ({ ...row.settings, label: row.label }))
       const [allowGroup, setAllowGroup] = React.useState(row.settings.allowGroup === true)
+      const [allowGroupScript, setAllowGroupScript] = React.useState(row.settings.allowGroupScript === true)
       const [busy, setBusy] = React.useState(false)
       const [error, setError] = React.useState(null)
       const [notice, setNotice] = React.useState('')
@@ -1702,7 +1710,13 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         setDraft({ ...row.settings, label: row.label })
         setAllowGroup(row.settings.allowGroup === true)
+        setAllowGroupScript(row.settings.allowGroupScript === true)
       }, [row.key])
+
+      // The switch only means something in a group: a DM has no other members to
+      // protect. Entries saved before `chatSourceInfo` existed keep showing it
+      // rather than silently hide a value someone may have set through the API.
+      const groupScriptVisible = row.sourceInfo === null || row.sourceInfo?.chatType === undefined || row.sourceInfo.chatType === 'group'
 
       const effective = row.effective ?? {}
       const catalogReady = catalogState.status === 'ready' && catalogState.value !== null
@@ -1737,7 +1751,7 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         const settings = {}
         for (const name of Object.keys(TARGET_FIELD_LABELS)) settings[name] = String(draft[name] ?? '').trim()
-        await run({ action: 'save', label: String(draft.label ?? ''), allowGroup, settings }, t('targets.saved'))
+        await run({ action: 'save', label: String(draft.label ?? ''), allowGroup, allowGroupScript, settings }, t('targets.saved'))
       }
 
       const textField = (name, hint) => h('label', { key: name, style: styles.field },
@@ -1762,6 +1776,15 @@ window.__ModuleLoader__.load({
           }),
           h('small', { style: styles.hint }, t('targets.labelHint'))),
         textField('cwd', t('targets.cwdHint')),
+        h('div', { key: 'permission', style: styles.field },
+          h('span', { style: styles.label }, t('field.permission')),
+          h(Picker, {
+            value: permissionLabel(permissionState.value, draft.permissionPreset),
+            disabled: busy,
+            options: permissionOptions(permissionState.value, draft.permissionPreset),
+            onSelect: (patch) => setDraft({ ...draft, ...patch }),
+          }),
+          h('small', { style: styles.hint }, inheritedHint(effective, 'permissionPreset'))),
         textField('agentPreset', t('targets.presetHint')),
         catalogReady
           ? h('div', { key: 'model', style: styles.field },
@@ -1786,15 +1809,6 @@ window.__ModuleLoader__.load({
               onSelect: (patch) => setDraft({ ...draft, ...patch }),
             }))
           : textField('reasoningEffort'),
-        h('div', { key: 'permission', style: styles.field },
-          h('span', { style: styles.label }, t('field.permission')),
-          h(Picker, {
-            value: permissionLabel(permissionState.value, draft.permissionPreset),
-            disabled: busy,
-            options: permissionOptions(permissionState.value, draft.permissionPreset),
-            onSelect: (patch) => setDraft({ ...draft, ...patch }),
-          }),
-          h('small', { style: styles.hint }, inheritedHint(effective, 'permissionPreset'))),
         h('div', { key: 'allowGroup', style: styles.field },
           h('label', { style: styles.checkboxLabel },
             h('input', {
@@ -1805,22 +1819,34 @@ window.__ModuleLoader__.load({
             }),
             t('targets.allowGroup')),
           h('small', { style: styles.hint }, t('targets.allowGroupHint'))),
+        groupScriptVisible
+          ? h('div', { key: 'allowGroupScript', style: styles.field },
+            h('label', { style: styles.checkboxLabel },
+              h('input', {
+                type: 'checkbox',
+                checked: allowGroupScript,
+                disabled: busy,
+                onChange: (event) => setAllowGroupScript(event.target.checked),
+              }),
+              t('targets.allowGroupScript')),
+            h('small', { style: styles.hint }, t('targets.allowGroupScriptHint')))
+          : null,
         h('div', { key: 'scriptDir', style: styles.field },
           h('span', { style: styles.label }, t('targets.scriptDir')),
           h('small', { style: styles.hint }, row.hasOwnScriptDir
             ? t('targets.scriptDirOwnLong', { dir: row.scriptDir, missing: row.scriptDirMissing === true ? t('targets.scriptDirMissing') : '' })
             : t('targets.scriptDirSharedHint')),
-          h('div', { style: styles.row },
+          h('div', { style: styles.wrapRow },
             h('button', {
               type: 'button',
-              style: styles.smallButton,
+              style: { ...styles.smallButton, flex: 'none', whiteSpace: 'nowrap' },
               disabled: busy,
               onClick: () => { void run({ action: 'save', enableScriptDir: true }, t('targets.scriptDirEnabled')) },
             }, row.hasOwnScriptDir ? (row.scriptDirMissing === true ? t('targets.scriptDirRebuild') : t('targets.scriptDirRebuildOrEnabled')) : t('targets.scriptDirEnable')),
             row.hasOwnScriptDir
               ? h('button', {
                 type: 'button',
-                style: styles.smallButton,
+                style: { ...styles.smallButton, flex: 'none', whiteSpace: 'nowrap' },
                 disabled: busy,
                 onClick: () => { void run({ action: 'save', enableScriptDir: false }, t('targets.scriptDirRestored')) },
               }, t('targets.scriptDirRestore'))
@@ -1828,11 +1854,11 @@ window.__ModuleLoader__.load({
           h('small', { style: styles.hint }, t('targets.scriptDirWarning'))),
         error === null ? null : h('p', { style: styles.warn }, t('common.saveFailedDetail', { error })),
         notice === '' ? null : h('p', { style: styles.hint }, notice),
-        h('div', { style: styles.row },
-          h('button', { type: 'submit', style: styles.button, disabled: busy }, busy ? t('common.saving') : t('common.save')),
+        h('div', { style: styles.wrapRow },
+          h('button', { type: 'submit', style: { ...styles.button, flex: 'none', whiteSpace: 'nowrap' }, disabled: busy }, busy ? t('common.saving') : t('common.save')),
           h('button', {
             type: 'button',
-            style: styles.dangerButton,
+            style: { ...styles.dangerButton, padding: '6px 14px', fontSize: '13px', flex: 'none', whiteSpace: 'nowrap' },
             disabled: busy,
             // Restoring deletes the entry, so there is nothing left to edit: close
             // the window instead of leaving the old draft in place. Without this a
@@ -1840,7 +1866,7 @@ window.__ModuleLoader__.load({
             // "save" would write the deleted settings back.
             onClick: () => { void run({ action: 'restore' }, '').then((ok) => { if (ok) onClose?.() }) },
           }, t('targets.restore')),
-          h('small', { style: styles.hint }, t('targets.restoreHint'))))
+          h('small', { style: styles.wrapHint }, t('targets.restoreHint'))))
     }
 
     function TargetsDialog({ onClose }) {
@@ -1929,13 +1955,13 @@ window.__ModuleLoader__.load({
               : h('div', { style: styles.jobMeta }, sourceSummary(row.sourceInfo)),
             row.initialized === false
               ? h('p', { style: styles.note }, t('targets.noOwnConfig'))
-              : h('div', { style: styles.row },
+              : h('div', { style: styles.wrapRow },
                 h('button', {
                   type: 'button',
-                  style: styles.smallButton,
+                  style: { ...styles.smallButton, flex: 'none', whiteSpace: 'nowrap' },
                   onClick: () => setEditingKey(row.key),
                 }, t('targets.edit')),
-                h('span', { style: styles.hint }, row.hasOwnScriptDir ? t('targets.scriptDirOwn', { dir: row.scriptDir }) : t('targets.scriptDirShared'))))))),
+                h('span', { style: styles.wrapHint }, row.hasOwnScriptDir ? t('targets.scriptDirOwn', { dir: row.scriptDir }) : t('targets.scriptDirShared'))))))),
         editingRow === null ? null : h('div', {
           style: { ...styles.overlay, zIndex: 1010 },
           onClick: () => setEditingKey(null),
@@ -1948,9 +1974,9 @@ window.__ModuleLoader__.load({
           onClick: (event) => event.stopPropagation(),
         },
         h('div', { style: styles.dialogHead },
-          h('div', { style: styles.row },
+          h('div', { style: styles.dialogHeadMain },
             h('h3', { style: styles.title }, editingRow.label || editingRow.targetId),
-            h('span', { style: styles.hint }, editingRow.botChatUid || editingRow.targetId)),
+            h('div', { style: styles.dialogMeta }, editingRow.botChatUid || editingRow.targetId)),
           h('button', {
             type: 'button', 'aria-label': t('common.close'), title: t('common.close'), style: styles.close, onClick: () => setEditingKey(null),
           }, '×')),

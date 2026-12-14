@@ -22,7 +22,7 @@ import { withoutExecutionState } from './core/scheduler.js'
 import { ScriptError, resolveScriptPath } from './core/scripts.js'
 import { routeForConversation } from './channel/dsh-im.js'
 import { getAgentSettings } from './agent-settings.js'
-import { SETTING_FIELDS, botChatUidOf, labelFor, scriptDirFor, sourceInfoOf } from './target-settings.js'
+import { SETTING_FIELDS, allowGroupScriptOf, botChatUidOf, labelFor, scriptDirFor, sourceInfoOf } from './target-settings.js'
 
 export const name = 'im-cron-tools'
 export const inject = ['tools', 'imCron']
@@ -407,9 +407,13 @@ function createToolRuntime(ctx) {
     })
 
     // A group has many speakers but a command task has exactly one author, so the
-    // whole payload stays private-chat only. `target.chatType` is only known here.
+    // payload stays private-chat only unless this chat's own settings page says
+    // otherwise. `target.chatType` is only known here.
     if (payload.kind === 'command' && target.chatType === 'group') {
-      throw new ToolError('command-not-allowed-in-group', '群聊里不支持脚本任务，请私聊我创建')
+      const entry = im.targetSettings?.get(botChatUidOf(target))
+      if (allowGroupScriptOf(entry) !== true) {
+        throw new ToolError('command-not-allowed-in-group', '群聊里默认不支持脚本任务；先在群里让我初始化独立配置（imcron_init），再到插件页 → dsh-im-cron → 会话设置打开「允许在这个群里创建脚本任务」')
+      }
     }
     if (jobsForTarget(im, target).length >= im.config.maxJobsPerTarget) {
       throw new ToolError('too-many-jobs', `这个聊天已有 ${im.config.maxJobsPerTarget} 个任务，已达上限`)
@@ -538,7 +542,7 @@ function createToolRuntime(ctx) {
       + 'A non-zero exit, a timeout, or a failed spawn is reported as a failure. '
       + 'Use notify:"never" when the output is not needed, or notify:"on-failure" to hear only about failures. '
       + 'Do NOT use it for reminders (imcron_remind) or for anything that needs a model (imcron_ask). '
-      + 'Command tasks are not available in group chats.',
+      + 'In a group chat, command tasks need that chat\'s own "allow script tasks" switch (off by default; it is set on the Plugins page).',
     parameters: {
       type: 'object',
       properties: {
@@ -676,7 +680,7 @@ function createToolRuntime(ctx) {
   tools.imcron_init = {
     name: 'imcron_init',
     description: 'Create this chat\'s own copy of the scheduled-task settings: working directory, agent preset, '
-      + 'model, reasoning effort, permission preset, the group switch and (later, from the page) its own script '
+      + 'model, reasoning effort, permission preset, the group switch, the group\'s script-task switch and (later, from the page) its own script '
       + 'directory. The copy starts as the current global defaults. '
       + 'After it exists the copy is edited ONLY in the DSH Plugins page -> dsh-im-cron -> 会话设置. '
       + 'This tool can NOT change it afterwards; calling it again just returns the existing copy. '
@@ -738,6 +742,7 @@ function createToolRuntime(ctx) {
       await im.targetSettings.upsert(target, {
         ...snapshot,
         allowGroup: allowGroup === true,
+        allowGroupScript: false,
         label,
         chatSourceInfo: sourceInfoOf(described, new Date()),
       })
