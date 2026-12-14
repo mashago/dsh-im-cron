@@ -64,7 +64,7 @@ DSH 自带的 `schedule_*` 跑在会话里，答案是否推回聊天取决于 `
 | 项 | 必需 | 版本 |
 |---|---|---|
 | Node.js | ✅ | `>= 24.9.0`（与 DSH 一致） |
-| DeepSeek Harness | ✅ | `>= 0.2.2-rc.0 < 0.4.0`（由 `engines.dsh` 强制）；`0.3.0-rc.1` 已验证加载、页面接口与模型目录，0.3 宿主上的真机投递尚未验证 |
+| DeepSeek Harness | ✅ | `>= 0.2.2-rc.0 < 0.4.0-0`，另有一段显式的 0.3 预发布区间（由 `engines.dsh` 强制）；`0.3.0-rc.1` 已验证加载、页面接口与模型目录，0.3 宿主上的真机投递尚未验证 |
 | pnpm | ✅ | 任意近期版本；`dsh plugin` 会把参数转发给它 |
 | [`@xmanrui/dsh-im`](https://www.npmjs.com/package/@xmanrui/dsh-im) | **✅ 投递必需** | `5.13.1`（`dshIm` 契约 `contractVersion: 1`，5.10.0 与 5.13.1 均已实测） |
 | 平台 | — | macOS 与 Linux 均已实测（Ubuntu 22.04 / Node 24）；Windows 仅静态检查 —— `command` 载荷只接受 `.exe`/`.com`（不经 shell，不支持 `.sh`/`.cmd`/`.bat`） |

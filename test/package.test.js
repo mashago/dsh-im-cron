@@ -25,7 +25,10 @@ async function jsFiles(dir) {
 test('package: engines.dsh gates the required host version', async () => {
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
   // 0.3.0-rc.1 is the newest tested host; the 0.3 line stays open until 0.4 rejects us.
-  assert.match(pkg.engines.dsh, /^>=0\.2\.2-rc\.0 <0\.4\.0$/u)
+  // The second clause is deliberate: 0.3.0-rc.x sorts after the first clause's upper
+  // bound, and semver hides a prerelease behind a non-prerelease bound, so plain-range
+  // consumers (the plugin manager) need its own clause to admit the 0.3 prereleases.
+  assert.match(pkg.engines.dsh, /^>=0\.2\.2-rc\.0 <0\.4\.0-0 \|\| >=0\.3\.0-alpha\.1-0 <0\.3\.1-0$/u)
   assert.match(pkg.engines.node, /^>=24\.9\.0$/u)
 })
 
