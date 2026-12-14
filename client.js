@@ -169,7 +169,7 @@ window.__ModuleLoader__.load({
       "targets.allowGroup": "允许在这个聊天里使用定时任务（allowGroup）",
       "targets.allowGroupHint": "只对群聊有意义；这是初始化时快照下来的值，全局开关之后不再影响它。关掉后这个群的定时任务立即停止执行（槽位消费掉），重新打开从下一个排期点继续。",
       "targets.allowGroupScript": "允许在这个群里创建脚本任务",
-      "targets.allowGroupScriptHint": "只对群聊有意义，默认关闭。打开后这个群可以建脚本任务；脚本仍只能来自脚本目录（本聊天目录优先，再共享目录），不经 shell。群定时任务总开关关闭时依然建不了。",
+      "targets.allowGroupScriptHint": "只对群聊有意义，默认关闭。打开后这个群可以建脚本任务；脚本仍只能来自脚本目录（本聊天目录优先，再共享目录，其他聊天的独立目录不可用），不经 shell。群定时任务总开关关闭时依然建不了。关掉后已有的脚本任务仍会继续执行。",
       "targets.scriptDir": "脚本目录",
       "targets.scriptDirOwnLong": "独立目录：{dir}{missing}",
       "targets.scriptDirSharedHint": "共享目录：聊天只能读引用，脚本由 operator 放置",
@@ -340,7 +340,7 @@ window.__ModuleLoader__.load({
       "targets.allowGroup": "Allow scheduled tasks in this chat (allowGroup)",
       "targets.allowGroupHint": "Only meaningful for group chats; this value was snapshotted on init, so the global switch no longer affects it. Turning it off stops this group's scheduled tasks immediately (slots are consumed); turning it back on resumes at the next occurrence.",
       "targets.allowGroupScript": "Allow script tasks in this group",
-      "targets.allowGroupScriptHint": "Only meaningful in a group chat; off by default. When on, this group can create script tasks. Scripts still come from the script directories (this chat's own first, then the shared one) and never run through a shell. The group task switch must also be on.",
+      "targets.allowGroupScriptHint": "Only meaningful in a group chat; off by default. When on, this group can create script tasks. Scripts still come from the script directories (this chat's own first, then the shared one; other chats' own directories are not reachable) and never run through a shell. The group task switch must also be on. Turning this off does not stop script tasks that already exist.",
       "targets.scriptDir": "Script directory",
       "targets.scriptDirOwnLong": "Own directory: {dir}{missing}",
       "targets.scriptDirSharedHint": "Shared directory: the chat may reference scripts, the operator places them",
@@ -1716,7 +1716,7 @@ window.__ModuleLoader__.load({
       // The switch only means something in a group: a DM has no other members to
       // protect. Entries saved before `chatSourceInfo` existed keep showing it
       // rather than silently hide a value someone may have set through the API.
-      const groupScriptVisible = row.sourceInfo === null || row.sourceInfo?.chatType === undefined || row.sourceInfo.chatType === 'group'
+      const groupScriptVisible = row.sourceInfo?.chatType == null || row.sourceInfo.chatType === 'group'
 
       const effective = row.effective ?? {}
       const catalogReady = catalogState.status === 'ready' && catalogState.value !== null

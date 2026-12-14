@@ -252,7 +252,7 @@ dsh --profile web --dump-config | grep im-cron
 | `maxNotifyChars` | `2000` | 提醒文本上限（创建时校验） |
 | `maxJobs` / `maxJobsPerTarget` | `500` / `50` | 任务容量上限 |
 | `allowChannels` | 全部已支持渠道 | 允许创建任务的渠道（`qq`、`feishu`、`weixin`、`dingtalk`、`wecom`） |
-| `allowGroup` | `false` | 是否允许群聊建任务（**群聊里脚本载荷一律禁用**）；插件页可即时切换。关掉后该群**已存在的任务也会在到点时停止执行**：槽位被消费，重新打开后从下一个排期点继续，不补发关闭期间的 |
+| `allowGroup` | `false` | 是否允许群聊建任务；插件页可即时切换。关掉后该群**已存在的任务也会在到点时停止执行**：槽位被消费，重新打开后从下一个排期点继续，不补发关闭期间的。群里的脚本任务另需该聊天自己的 `allowGroupScript` 开关（默认关），见[每个聊天的独立设置](#每个聊天的独立设置) |
 | `jobs` | `[]` | 声明式任务，启动时按 id upsert（保留既有水位）。`command` 载荷的 `script` 和 `imcron_run` 一样在 `scriptDir` 内解析；脚本不存在、没有执行权限或在目录外时，该条会被跳过并 warn |
 | `agent.enabled` | `true` | 探测不到 `sessionController` 时只禁用 `agent` 载荷 |
 | `agent.timeoutSeconds` | `900` | agent 回合的**软截止** |
@@ -286,7 +286,7 @@ chmod +x ~/.dsh/im-cron/workspace/stock-report.sh
 
 脚本必须：
 
-1. 位于 `scriptDir` 内（相对名或绝对路径都行，**解析后必须仍在目录内**）
+1. 位于 `scriptDir` 内（相对名或绝对路径都行，**解析后必须仍在目录内**）；共享根下**其他聊天的独立目录**（带 `.imcron-target.json` 标记的 `<targetId>/`）不在可用范围内，解析时会被排除
 2. 是普通文件
 3. 可直接执行：POSIX 上要有执行权限和 shebang；Windows 上必须是原生 `.exe`/`.com`（批处理/shell 脚本请用 exe 包装）
 
@@ -297,9 +297,10 @@ chmod +x ~/.dsh/im-cron/workspace/stock-report.sh
 | `script-dir-missing` | `scriptDir` 不存在 |
 | `script-not-found` | 文件不存在 |
 | `script-outside-dir` | `realpath` 解析后跑出目录（含 `../` 与符号链接） |
+| `script-other-target` | 脚本位于共享根下另一个聊天的独立脚本目录里 |
 | `script-not-executable` | 没有执行权限（POSIX） |
 | `script-platform-unsupported` | 该平台不能直接 spawn 这个脚本（Windows 只支持 `.exe`/`.com`） |
-| `command-not-allowed-in-group` | 在群聊里创建脚本任务 |
+| `command-not-allowed-in-group` | 在群聊里创建脚本任务，但这个聊天没有打开「允许在这个群里创建脚本任务」 |
 
 运行约定：
 
@@ -400,13 +401,14 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
 
 ## 每个聊天的独立设置
 
-插件页第三个按钮「会话设置」用来改某个聊天自己的那份任务会话设置（工作目录、Agent preset、模型、思考强度、权限档、群聊开关）和它自己的脚本目录。
+插件页第三个按钮「会话设置」用来改某个聊天自己的那份任务会话设置（工作目录、Agent preset、模型、思考强度、权限档、群聊开关、群脚本开关）和它自己的脚本目录。
 
 - 在聊天里调用 `imcron_init` 会生成这份副本，内容是**当前全局默认值的一份快照**；从那以后这个 target 不再跟随全局行。
 - 修改**只能在插件页**：聊天里改不了，工具也不会承诺能改。
 - 没有条目的 target 继续使用全局行，行为与旧版本完全一致。
 - 页面列出「有任务的 target」和「有条目的 target」的并集；没有条目的只读。
 - `allowGroup` 也一起快照，所以全局开关只是默认值、**不是总闸**：某个群初始化之后，只有它自己的开关说了算。两个开关都在**执行时**生效，不只在建任务时——关掉后该群立刻停止投递，`imcron_trigger` 也会被拒绝。
+- `allowGroupScript`（「允许在这个群里创建脚本任务」）默认关闭，只对群聊显示；它只在**建任务时**检查：关掉后不能再在这个群新建脚本任务，但已有的脚本任务仍会继续跑。启用它还需要这个群的 `allowGroup` 是开着的。
 - 修改在**下一次运行**生效；改 `cwd` 或 `agentPreset` 会让该聊天的任务会话重建一次。
 
 脚本目录同样按聊天分两级：
@@ -416,7 +418,7 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
 | 共享 | `scriptDir`（默认 `<stateDir>/workspace`） | 只有 operator |
 | 每个聊天 | `<scriptDir>/<targetId>` | operator **和**该聊天的会话 |
 
-启用独立目录时会创建它并写入 `.imcron-target.json` 标记，同时给该聊天的会话注册一个「该子目录可写」的授权，于是写脚本不再弹审批；清空目录后，该授权会在这个会话的下一个回合被撤销。共享目录不授予任何权限。`imcron_run` 两个目录都接受、同名优先聊天自己的那份，并把验证通过的那个目录冻结进任务。注意 `command` 载荷**不经沙箱**：让某个聊天可写脚本目录，等于它的入站消息可以触达无沙箱执行。
+启用独立目录时会创建它并写入 `.imcron-target.json` 标记，同时给该聊天的会话注册一个「该子目录可写」的授权，于是写脚本不再弹审批；清空目录后，该授权会在这个会话的下一个回合被撤销。共享目录不授予任何权限。`imcron_run` 两个目录都接受、同名优先聊天自己的那份，并把验证通过的那个目录冻结进任务；**共享根下其他聊天的独立目录**（按标记里的 `{botId,targetId}` 判断）在解析时被排除。注意 `command` 载荷**不经沙箱**：让某个聊天可写脚本目录，等于它的入站消息可以触达无沙箱执行。
 
 ---
 
@@ -468,10 +470,11 @@ $DSH_HOME/im-cron/
   state.json.bak          上一次写入前的副本
   *.corrupt-<ts>          被隔离的状态/设置文件（移动到这里，不会再被读取）
   *.tmp-<pid>-<rand>      写入中的临时文件；残留的可以直接删
-  targets.json            每个聊天的独立设置：label、allowGroup、任务会话覆盖
+  targets.json            每个聊天的独立设置：label、allowGroup、allowGroupScript、任务会话覆盖
   targets.json.bak        上一次写入前的副本
   runs.jsonl              运行记录，一行一条
-  workspace/              共享脚本目录（默认值，需手动创建）
+  agent/                  agent 任务会话的默认工作目录（启动时自动创建）
+  workspace/              共享脚本目录（默认位置启动时自动创建）
     <targetId>/           该聊天自己的脚本目录（启用后创建）
 ```
 
@@ -538,7 +541,7 @@ $DSH_HOME/im-cron/
 
 | 面 | 控制 |
 |---|---|
-| 能跑什么（脚本） | 只能是 `scriptDir` 内的**已存在可执行文件**；不接受 shell 字符串；群聊里整体禁用 |
+| 能跑什么（脚本） | 只能是 `scriptDir` 内的**已存在可执行文件**；不接受 shell 字符串；共享根下其他聊天的独立目录不可用；群聊里默认禁用（该聊天的 `allowGroupScript` 关闭时） |
 | 能跑什么（agent） | 只看任务会话的 preset 工具集；不改用户聊天会话；审批无人应答时挂到超时 |
 | 能发给谁 | 目标只能由当前会话反查，模型不能指定 bot / 聊天 |
 | 能发多少 | `maxJobs`、`maxJobsPerTarget`、`maxNotifyChars`，创建时校验 |

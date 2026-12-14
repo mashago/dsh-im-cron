@@ -252,7 +252,7 @@ Rules:
 | `maxNotifyChars` | `2000` | reminder text limit (checked at creation) |
 | `maxJobs` / `maxJobsPerTarget` | `500` / `50` | task count caps |
 | `allowChannels` | all supported channels | channels allowed to create tasks (`qq`, `feishu`, `weixin`, `dingtalk`, `wecom`) |
-| `allowGroup` | `false` | allow group-chat tasks (**script payloads are always disabled in groups**); toggled live from the Plugins page. Turning it off also **stops that group's existing tasks at fire time**: the slot is consumed, so re-enabling resumes at the next occurrence instead of replaying what was missed |
+| `allowGroup` | `false` | allow group-chat tasks; toggled live from the Plugins page. Turning it off also **stops that group's existing tasks at fire time**: the slot is consumed, so re-enabling resumes at the next occurrence instead of replaying what was missed. Script tasks in a group additionally need that chat's own `allowGroupScript` switch (off by default), see [Per-chat settings](#per-chat-settings) |
 | `jobs` | `[]` | declarative tasks, upserted by id at startup (existing water marks are kept). A `command` payload's `script` is resolved inside `scriptDir` exactly like `imcron_run`; an entry whose script is missing, not executable, or outside the directory is skipped with a warning |
 | `agent.enabled` | `true` | only the `agent` payload is disabled when `sessionController` is missing |
 | `agent.timeoutSeconds` | `900` | **soft deadline** of an agent turn |
@@ -286,7 +286,7 @@ chmod +x ~/.dsh/im-cron/workspace/stock-report.sh
 
 A script must:
 
-1. live inside an allowed script directory — the shared `scriptDir` or, when the chat has one, its own `<scriptDir>/<targetId>` (relative or absolute; **it must still resolve inside after resolution**)
+1. live inside an allowed script directory — the shared `scriptDir` or, when the chat has one, its own `<scriptDir>/<targetId>` (relative or absolute; **it must still resolve inside after resolution**). Another chat's own directory under the shared root (a `<targetId>/` carrying `.imcron-target.json`) is excluded during resolution
 2. be a regular file
 3. be directly executable: on POSIX the execute bit and a shebang; on Windows a native `.exe`/`.com` (batch/shell scripts need an exe wrapper)
 
@@ -297,9 +297,10 @@ Rejected cases:
 | `script-dir-missing` | `scriptDir` does not exist |
 | `script-not-found` | the file does not exist |
 | `script-outside-dir` | `realpath` escapes the directory (including `../` and symlinks) |
+| `script-other-target` | the script lives in another chat's own script directory under the shared root |
 | `script-not-executable` | no execute permission (POSIX) |
 | `script-platform-unsupported` | cannot be spawned directly on this platform (Windows: only `.exe`/`.com`) |
-| `command-not-allowed-in-group` | creating a script task in a group chat |
+| `command-not-allowed-in-group` | creating a script task in a group chat whose "allow script tasks" switch is off |
 
 Run conventions:
 
@@ -400,13 +401,14 @@ Or use **Web → Plugins → dsh-im-cron → Task session settings**. The dialog
 
 ## Per-chat settings
 
-The Plugins page has a third action, **Chat settings**, that edits one chat's own copy of the task-session settings (working directory, agent preset, model, reasoning effort, permission preset, group switch) and its own script directory.
+The Plugins page has a third action, **Chat settings**, that edits one chat's own copy of the task-session settings (working directory, agent preset, model, reasoning effort, permission preset, group switch, group script switch) and its own script directory.
 
 - `imcron_init`, called from the chat, creates that copy as a **snapshot of the current global defaults**. From then on the target no longer follows the global row.
 - Editing is **page-only**: the chat cannot change the copy, and the tool never promises it can.
 - A target with no entry keeps using the global row, exactly like previous versions.
 - The page lists the union of targets that have a job and targets that have an entry. A target without an entry is read-only there.
 - `allowGroup` is copied as well, so the global switch is a default and **not a master kill switch**: once a group is initialised, only that group's own switch decides. Either switch is enforced at fire time, not only when a task is created — turning it off stops the group's messages immediately, and `imcron_trigger` is refused.
+- `allowGroupScript` ("allow script tasks in this group") is off by default and only shown for group chats. It is checked **only when creating a task**: turning it off stops new script tasks in that group but leaves existing ones running. It also needs that group's `allowGroup` to be on.
 - Changes apply on the next run. Changing `cwd` or `agentPreset` rebuilds that chat's task sessions once.
 
 Script directories are per chat too:
@@ -416,7 +418,7 @@ Script directories are per chat too:
 | shared | `scriptDir` (default `<stateDir>/workspace`) | operator only |
 | per chat | `<scriptDir>/<targetId>` | operator **and** that chat's session |
 
-Enabling a per-chat directory creates it with a `.imcron-target.json` marker and registers the chat's session as a writable root for that subtree, so writing scripts there stops asking for approval. Clearing the directory revokes that grant on the session's next turn. The shared directory grants nothing. `imcron_run` accepts scripts from both, preferring the chat's own file, and freezes the directory that validated the script into the job. Note that `command` payloads run **without a sandbox**: letting a chat write a script directory means its inbound messages can reach unsandboxed execution.
+Enabling a per-chat directory creates it with a `.imcron-target.json` marker and registers the chat's session as a writable root for that subtree, so writing scripts there stops asking for approval. Clearing the directory revokes that grant on the session's next turn. The shared directory grants nothing. `imcron_run` accepts scripts from both, preferring the chat's own file, and freezes the directory that validated the script into the job; **another chat's own directory under the shared root** (identified by the marker's `{botId,targetId}`) is excluded during resolution. Note that `command` payloads run **without a sandbox**: letting a chat write a script directory means its inbound messages can reach unsandboxed execution.
 
 ---
 
@@ -468,10 +470,11 @@ Common flag `--state-dir DIR` (default `$DSH_HOME/im-cron`).
 $DSH_HOME/im-cron/
   state.json              { version: 1, jobs: [...] }
   state.json.bak          copy from before the previous write
-  targets.json            per-chat settings: label, allowGroup, task-session overrides
+  targets.json            per-chat settings: label, allowGroup, allowGroupScript, task-session overrides
   targets.json.bak        copy from before the previous write
   runs.jsonl              run records, one per line
-  workspace/              shared script directory (default; created by hand)
+  agent/                  default working directory for agent task sessions (created at startup)
+  workspace/              shared script directory (default location; created at startup)
     <targetId>/           that chat's own script directory (created when enabled)
   *.corrupt-<ts>          quarantined state/settings files (moved aside, never read)
   *.tmp-<pid>-<rand>      in-flight writes; a leftover file is safe to delete
@@ -540,7 +543,7 @@ Delivery errors are normalized before they leave the adapter:
 
 | Surface | Control |
 |---|---|
-| What can run (scripts) | only an **existing executable inside `scriptDir`**; no shell strings; disabled entirely in group chats |
+| What can run (scripts) | only an **existing executable inside `scriptDir`**; no shell strings; other chats' own directories under the shared root are excluded; disabled in group chats by default (until that chat's `allowGroupScript` is on) |
 | What can run (agent) | whatever the task session's preset allows; user chat sessions are untouched; an unanswered approval hangs until the timeout |
 | Who can receive | the target is resolved from the current session; **the model cannot name a bot / chat** |
 | How much can be sent | `maxJobs`, `maxJobsPerTarget`, `maxNotifyChars`, checked at creation |
