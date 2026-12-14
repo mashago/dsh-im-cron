@@ -287,6 +287,69 @@ test('tools: run refuses a non-executable script', async () => {
   )
 })
 
+test('tools: a tool refusal carries its code and recovery hint to the model', async () => {
+  const { dir, call, targetSettings, imCron } = await harness()
+  const shared = join(dir, 'workspace')
+  const target = await imCron.channel.describeTarget('session-chat-1')
+  const other = join(shared, 'other-dir')
+  await mkdir(other, { recursive: true })
+  await writeFile(join(other, '.imcron-target.json'), JSON.stringify({ botId: target.botId, targetId: 'someone-else' }))
+  await writeFile(join(other, 'other.sh'), '#!/bin/sh\nprintf other\n')
+  await chmod(join(other, 'other.sh'), 0o755)
+  await targetSettings.upsert(target, { scriptDir: join(shared, 'own-dir') })
+
+  // The Host renders only `Error: <message>` and drops `code`, so the code and
+  // the hint must be inside the message the registered execute() rejects with.
+  const readRefusal = async () => {
+    try {
+      await call('imcron_run', { script: 'other-dir/other.sh', cron: '0 9 * * *' })
+    } catch (error) {
+      return error
+    }
+    return null
+  }
+  const refusal = await readRefusal()
+  assert.equal(refusal?.code, 'script-other-target')
+  // The Host shows the model `Error: <message>` only, so the code and the hint
+  // must be inside the message itself.
+  assert.match(refusal.message, /script-other-target/u)
+  assert.match(refusal.message, /这不是路径拼错/u)
+})
+
+test('tools: the shared root does not expose another chat\'s script directory', async () => {
+  const { dir, call, targetSettings, imCron } = await harness()
+  const shared = join(dir, 'workspace')
+  const target = await imCron.channel.describeTarget('session-chat-1')
+  const own = join(shared, 'own-dir')
+  const other = join(shared, 'other-dir')
+  await mkdir(own, { recursive: true })
+  await mkdir(other, { recursive: true })
+  await writeFile(join(own, '.imcron-target.json'), JSON.stringify({ botId: target.botId, targetId: target.targetId }))
+  await writeFile(join(other, '.imcron-target.json'), JSON.stringify({ botId: target.botId, targetId: 'someone-else' }))
+  await writeFile(join(own, 'own.sh'), '#!/bin/sh\nprintf own\n')
+  await writeFile(join(other, 'other.sh'), '#!/bin/sh\nprintf other\n')
+  await chmod(join(own, 'own.sh'), 0o755)
+  await chmod(join(other, 'other.sh'), 0o755)
+  await targetSettings.upsert(target, { scriptDir: own })
+
+  // Both a relative name and an absolute path into another chat's directory fail,
+  // and the refusal says so instead of leaking through as a plain not-found.
+  await assert.rejects(
+    () => call('imcron_run', { script: 'other-dir/other.sh', cron: '0 9 * * *' }),
+    (error) => error.code === 'script-other-target',
+  )
+  await assert.rejects(
+    () => call('imcron_run', { script: join(other, 'other.sh'), cron: '0 9 * * *' }),
+    (error) => error.code === 'script-other-target',
+  )
+
+  // This chat's own directory and plain files in the shared root still work.
+  const ownResult = await call('imcron_run', { script: 'own.sh', cron: '0 9 * * *' })
+  assert.equal(ownResult.ok, true)
+  const sharedResult = await call('imcron_run', { script: 'echo.sh', cron: '0 9 * * *' })
+  assert.equal(sharedResult.ok, true)
+})
+
 test('tools: a group chat refuses the command payload until its own switch is on', async () => {
   const { call, imCron, targetSettings } = await harness({ chatType: 'group', config: { allowGroup: true } })
   await assert.rejects(

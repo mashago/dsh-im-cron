@@ -16,13 +16,15 @@
  * validates its own arguments (the schema is still checked by the host).
  */
 import { randomBytes } from 'node:crypto'
+import { readdir, readFile, realpath } from 'node:fs/promises'
+import { join } from 'node:path'
 import { hostTimezone } from './config.js'
 import { describeSchedule, formatLocalInstant, nextDue, nextRuns, parseSchedule } from './core/schedule.js'
 import { withoutExecutionState } from './core/scheduler.js'
-import { ScriptError, resolveScriptPath } from './core/scripts.js'
+import { ScriptError, isInsideDirectory, resolveScriptPath } from './core/scripts.js'
 import { routeForConversation } from './channel/dsh-im.js'
 import { getAgentSettings } from './agent-settings.js'
-import { SETTING_FIELDS, allowGroupScriptOf, botChatUidOf, labelFor, scriptDirFor, sourceInfoOf } from './target-settings.js'
+import { MARKER_NAME, SETTING_FIELDS, allowGroupScriptOf, botChatUidOf, labelFor, scriptDirFor, sourceInfoOf } from './target-settings.js'
 
 export const name = 'im-cron-tools'
 export const inject = ['tools', 'imCron']
@@ -32,6 +34,61 @@ class ToolError extends Error {
     super(message)
     this.name = 'ToolError'
     this.code = code
+  }
+}
+
+/**
+ * A `ToolError` whose message carries `code` in parentheses, plus the recovery
+ * hint for a few codes the model used to explain away as "wrong path".
+ */
+function toolError(code, message) {
+  return new ToolError(code, `${message}（${code}）`)
+}
+
+/** Codes whose recovery is worth spelling out; anything else keeps the hint out. */
+const RECOVERY_HINTS = Object.freeze({
+  'script-other-target': '这不是路径拼错：那个目录属于另一个聊天。改用本聊天目录里的脚本'
+    + '（必要时先把脚本复制过来），或共享目录里 operator 放的脚本。',
+  'command-not-allowed-in-group': '这是群聊的脚本权限没开，不是参数错误；先在群里调用 imcron_init，'
+    + '再到插件页 → dsh-im-cron → 会话设置打开「允许在这个群里创建脚本任务」。',
+})
+
+/**
+ * The text the model receives when a tool throws.
+ *
+ * The Host renders a thrown error as `Error: <message>` and drops every other
+ * field, so the code and the recovery hint have to live in the message; a
+ * message-only refusal left the model answering "no error code".
+ */
+const TOOL_ERROR = 'ToolError'
+
+export function modelFacingToolError(error) {
+  if (error?.name !== TOOL_ERROR || typeof error.message !== 'string') return undefined
+  const hint = RECOVERY_HINTS[error.code]
+  if (hint === undefined) return error.message
+  // A caller that composed its message by hand (the ScriptError pass-through)
+  // still needs the code the model can quote.
+  const withCode = error.message.includes(`（${error.code}）`) ? error.message : `${error.message}（${error.code}）`
+  return `${withCode}\n${hint}`
+}
+
+/** Wrap one tool definition so a thrown `ToolError` is what the model actually sees. */
+function withModelFacingErrors(definition) {
+  const execute = definition.execute
+  return {
+    ...definition,
+    async execute(args, exec) {
+      try {
+        return await execute(args, exec)
+      } catch (error) {
+        const text = modelFacingToolError(error)
+        if (text === undefined) throw error
+        const wrapped = new Error(text)
+        wrapped.name = error.name
+        wrapped.code = error.code
+        throw wrapped
+      }
+    },
   }
 }
 
@@ -175,7 +232,7 @@ function createToolRuntime(ctx) {
   const runtime = () => {
     const service = ctx.get('imCron')
     if (service === undefined || service === null) {
-      throw new ToolError('cron-unavailable', '定时任务插件尚未就绪')
+      throw toolError('cron-unavailable', '定时任务插件尚未就绪')
     }
     return service
   }
@@ -208,7 +265,7 @@ function createToolRuntime(ctx) {
     try {
       return await resolveScriptPath(scriptDir, input)
     } catch (error) {
-      if (error instanceof ScriptError) throw new ToolError(error.code, error.message)
+      if (error instanceof ScriptError) throw toolError(error.code, error.message)
       throw error
     }
   }
@@ -223,7 +280,7 @@ function createToolRuntime(ctx) {
    */
   function channelOrThrow(im) {
     if (im.available !== true) {
-      throw new ToolError('channel-unavailable', '当前没有可用的 IM 渠道，暂时无法创建或管理定时任务')
+      throw toolError('channel-unavailable', '当前没有可用的 IM 渠道，暂时无法创建或管理定时任务')
     }
     return im.channel
   }
@@ -231,7 +288,7 @@ function createToolRuntime(ctx) {
   function sessionIdOf(exec) {
     const sessionId = exec?.agent?.session?.id
     if (typeof sessionId !== 'string' || sessionId === '') {
-      throw new ToolError('no-session', '无法确定当前会话，请在聊天里调用')
+      throw toolError('no-session', '无法确定当前会话，请在聊天里调用')
     }
     return sessionId
   }
@@ -296,6 +353,58 @@ function createToolRuntime(ctx) {
     return own === shared ? [shared] : [own, shared]
   }
 
+  /**
+   * Per-chat script directories directly under the shared root that belong to
+   * another chat. The shared root is the parent of every `<targetId>` directory,
+   * so without this any chat could reach any other chat's scripts by naming the
+   * directory. The marker file `ensureScriptDir` writes is the authority; a
+   * directory with an unreadable marker is treated as someone else's rather
+   * than as plain shared content.
+   * @returns {Promise<string[]>} canonical directories to exclude
+   */
+  async function foreignScriptDirsFor(im, sessionId, shared) {
+    let canonical
+    try {
+      canonical = await realpath(shared)
+    } catch {
+      return []
+    }
+    let target = null
+    try {
+      target = await im.channel.describeTarget(sessionId)
+    } catch {
+      target = null
+    }
+    const ownBotId = typeof target?.botId === 'string' ? target.botId : ''
+    const ownTargetId = typeof target?.targetId === 'string' ? target.targetId : ''
+    let entries
+    try {
+      entries = await readdir(canonical, { withFileTypes: true })
+    } catch {
+      return []
+    }
+    const out = []
+    for (const entry of entries) {
+      if (entry.isDirectory() !== true) continue
+      const dir = join(canonical, entry.name)
+      let raw
+      try {
+        raw = await readFile(join(dir, MARKER_NAME), 'utf8')
+      } catch {
+        continue
+      }
+      let marker = null
+      try {
+        marker = JSON.parse(raw)
+      } catch {
+        marker = null
+      }
+      if (ownTargetId !== '' && marker?.botId === ownBotId && marker?.targetId === ownTargetId) continue
+      out.push(dir)
+    }
+    return out
+  }
+
   /** Best-effort re-registration of the chat's script-directory write grant. */
   function ensureGrant(im, exec) {
     try {
@@ -315,7 +424,7 @@ function createToolRuntime(ctx) {
     try {
       return parseSchedule({ at: args.at, cron: args.cron, every: args.every }, { timezone, now: new Date() })
     } catch (error) {
-      throw new ToolError(error?.code ?? 'bad-schedule', error?.message ?? String(error))
+      throw toolError(error?.code ?? 'bad-schedule', error?.message ?? String(error))
     }
   }
 
@@ -333,7 +442,7 @@ function createToolRuntime(ctx) {
       const id = newId()
       if (im.scheduler.getJob(id) === undefined) return id
     }
-    throw new ToolError('id-collision', '无法生成唯一任务 id，请重试')
+    throw toolError('id-collision', '无法生成唯一任务 id，请重试')
   }
 
   /**
@@ -374,15 +483,15 @@ function createToolRuntime(ctx) {
 
   /** Ensure a job belongs to the calling chat before exposing or mutating it. */
   async function ownJob(im, exec, id) {
-    if (typeof id !== 'string' || id === '') throw new ToolError('bad-request', '缺少任务 id')
+    if (typeof id !== 'string' || id === '') throw toolError('bad-request', '缺少任务 id')
     const job = im.scheduler.getJob(id)
-    if (job === undefined) throw new ToolError('job-not-found', `找不到任务 ${id}`)
-    if (job.target === undefined) throw new ToolError('job-not-owned', '该任务没有投递目标，不能在这里管理')
+    if (job === undefined) throw toolError('job-not-found', `找不到任务 ${id}`)
+    if (job.target === undefined) throw toolError('job-not-owned', '该任务没有投递目标，不能在这里管理')
     const target = await existingTarget(im, sessionIdOf(exec))
     if (target === null || job.target.botId !== target.botId || job.target.targetId !== target.targetId) {
       // Deliberately the same answer as "not found": a chat must not learn about
       // another chat's jobs by probing ids.
-      throw new ToolError('job-not-found', `找不到任务 ${id}`)
+      throw toolError('job-not-found', `找不到任务 ${id}`)
     }
     return job
   }
@@ -391,7 +500,7 @@ function createToolRuntime(ctx) {
     const channel = channelOrThrow(im)
     const sessionId = sessionIdOf(exec)
     if (jobCount(im) >= im.config.maxJobs) {
-      throw new ToolError('too-many-jobs', `任务总数已达上限 ${im.config.maxJobs}`)
+      throw toolError('too-many-jobs', `任务总数已达上限 ${im.config.maxJobs}`)
     }
     const name = defaultName(payload)
     // The per-target group switch has to be known *before* resolveTarget runs:
@@ -403,7 +512,7 @@ function createToolRuntime(ctx) {
       allowGroup: allowGroup.allowed,
     }).catch((error) => {
       if (error?.code === 'group-disabled') throw groupDisabledError(allowGroup.source)
-      throw new ToolError(error?.code ?? 'resolve-target-failed', error?.message ?? String(error))
+      throw toolError(error?.code ?? 'resolve-target-failed', error?.message ?? String(error))
     })
 
     // A group has many speakers but a command task has exactly one author, so the
@@ -412,11 +521,11 @@ function createToolRuntime(ctx) {
     if (payload.kind === 'command' && target.chatType === 'group') {
       const entry = im.targetSettings?.get(botChatUidOf(target))
       if (allowGroupScriptOf(entry) !== true) {
-        throw new ToolError('command-not-allowed-in-group', '群聊里默认不支持脚本任务；先在群里让我初始化独立配置（imcron_init），再到插件页 → dsh-im-cron → 会话设置打开「允许在这个群里创建脚本任务」')
+        throw toolError('command-not-allowed-in-group', '群聊里默认不支持脚本任务；先在群里让我初始化独立配置（imcron_init），再到插件页 → dsh-im-cron → 会话设置打开「允许在这个群里创建脚本任务」')
       }
     }
     if (jobsForTarget(im, target).length >= im.config.maxJobsPerTarget) {
-      throw new ToolError('too-many-jobs', `这个聊天已有 ${im.config.maxJobsPerTarget} 个任务，已达上限`)
+      throw toolError('too-many-jobs', `这个聊天已有 ${im.config.maxJobsPerTarget} 个任务，已达上限`)
     }
 
     const now = new Date()
@@ -460,7 +569,7 @@ function createToolRuntime(ctx) {
   function validateTimeoutSeconds(value) {
     if (value === undefined || value === null) return undefined
     if (!Number.isSafeInteger(value) || value < 1 || value > 86_400) {
-      throw new ToolError('bad-timeout', 'timeoutSeconds 必须是 1-86400 的整数')
+      throw toolError('bad-timeout', 'timeoutSeconds 必须是 1-86400 的整数')
     }
     return value
   }
@@ -468,7 +577,7 @@ function createToolRuntime(ctx) {
   function validateMaxRuns(value) {
     if (value === undefined || value === null) return undefined
     if (!Number.isSafeInteger(value) || value < 1 || value > 10_000) {
-      throw new ToolError('bad-max-runs', 'maxRuns 必须是 1-10000 的整数')
+      throw toolError('bad-max-runs', 'maxRuns 必须是 1-10000 的整数')
     }
     return value
   }
@@ -476,17 +585,17 @@ function createToolRuntime(ctx) {
   function validateNotify(value, { allowed, fallback, label }) {
     if (value === undefined) return fallback
     if (!allowed.includes(value)) {
-      throw new ToolError('bad-notify', `notify 只能是 ${allowed.join(' / ')}（${label}）`)
+      throw toolError('bad-notify', `notify 只能是 ${allowed.join(' / ')}（${label}）`)
     }
     return value
   }
 
   function validateNotifyText(im, text) {
     if (typeof text !== 'string' || text.trim() === '') {
-      throw new ToolError('empty-text', '提醒内容不能为空')
+      throw toolError('empty-text', '提醒内容不能为空')
     }
     if (text.length > im.config.maxNotifyChars) {
-      throw new ToolError('text-too-long', `提醒内容最多 ${im.config.maxNotifyChars} 字`)
+      throw toolError('text-too-long', `提醒内容最多 ${im.config.maxNotifyChars} 字`)
     }
   }
 
@@ -555,6 +664,7 @@ function createToolRuntime(ctx) {
             description: 'Script to run: a file name in the allowed script directories (this chat\'s own directory '
               + `first, then the shared one: ${shared}), or an absolute path inside one of them. Example resolved path: `
               + `${example}. It must be an existing executable file with a shebang line. `
+              + 'Other chats\' own directories under the shared one are excluded. '
               + 'Free-form shell commands are not accepted here.',
           }
         })(),
@@ -585,17 +695,29 @@ function createToolRuntime(ctx) {
       // Own directory first, then the shared one: the chat keeps access to
       // operator-maintained scripts while its own files stay separate.
       const roots = await scriptRootsFor(im, sessionId)
+      const sharedRoot = im.config.scriptDir
+      const foreignDirs = await foreignScriptDirsFor(im, sessionId, sharedRoot)
       let picked = null
       let refusal = null
+      let blocked = null
       for (const root of roots) {
+        let path
         try {
-          picked = { path: await resolveScript(root, args.script), root }
-          break
+          path = await resolveScript(root, args.script)
         } catch (error) {
           if (refusal === null) refusal = error
+          continue
         }
+        // The shared root contains every chat's own directory; only this chat's
+        // own files (matched by marker) and plain shared content are reachable.
+        if (root === sharedRoot && foreignDirs.some((dir) => isInsideDirectory(dir, path))) {
+          blocked = new ToolError('script-other-target', `脚本 ${args.script} 位于另一个聊天的独立脚本目录里，当前聊天不能使用`)
+          continue
+        }
+        picked = { path, root }
+        break
       }
-      if (picked === null) throw refusal
+      if (picked === null) throw blocked ?? refusal
       const schedule = parseToolSchedule(im, args)
       const timeoutSeconds = validateTimeoutSeconds(args.timeoutSeconds)
       return await createJob({
@@ -655,10 +777,10 @@ function createToolRuntime(ctx) {
     async execute(args, exec) {
       const im = runtime()
       if (typeof args.prompt !== 'string' || args.prompt.trim() === '') {
-        throw new ToolError('empty-prompt', 'prompt 不能为空')
+        throw toolError('empty-prompt', 'prompt 不能为空')
       }
       if (im.agent === null || im.agent === undefined || im.agent.available !== true) {
-        throw new ToolError('agent-unavailable', '这个部署没有可用的 agent 运行时，无法创建模型任务')
+        throw toolError('agent-unavailable', '这个部署没有可用的 agent 运行时，无法创建模型任务')
       }
       const schedule = parseToolSchedule(im, args)
       const timeoutSeconds = validateTimeoutSeconds(args.timeoutSeconds)
@@ -681,7 +803,7 @@ function createToolRuntime(ctx) {
     name: 'imcron_init',
     description: 'Create this chat\'s own copy of the scheduled-task settings: working directory, agent preset, '
       + 'model, reasoning effort, permission preset, the group switch, the group\'s script-task switch and (later, from the page) its own script '
-      + 'directory. The copy starts as the current global defaults. '
+      + 'directory. The copy starts as the current global defaults (the group script-task switch starts off). '
       + 'After it exists the copy is edited ONLY in the DSH Plugins page -> dsh-im-cron -> 会话设置. '
       + 'This tool can NOT change it afterwards; calling it again just returns the existing copy. '
       + 'Never promise the user that a setting can be changed from the chat. '
@@ -702,12 +824,12 @@ function createToolRuntime(ctx) {
       const im = runtime()
       const channel = channelOrThrow(im)
       if (im.targetSettings === undefined || im.targetSettings === null) {
-        throw new ToolError('cron-unavailable', '定时任务插件尚未就绪')
+        throw toolError('cron-unavailable', '定时任务插件尚未就绪')
       }
       const sessionId = sessionIdOf(exec)
       const described = await channel.describeConversation(sessionId)
       if (described === null || described === undefined) {
-        throw new ToolError('not-an-im-session', '当前会话不在任何 IM 渠道上，无法建立这个聊天的独立配置')
+        throw toolError('not-an-im-session', '当前会话不在任何 IM 渠道上，无法建立这个聊天的独立配置')
       }
       // Validation only, and `allowGroup: true` on purpose: a group must be able
       // to initialise its configuration while the group switch is off, otherwise
@@ -715,12 +837,12 @@ function createToolRuntime(ctx) {
       try {
         routeForConversation(described, { allowChannels: im.config.allowChannels, allowGroup: true })
       } catch (error) {
-        throw new ToolError(error?.code ?? 'not-an-im-session', error?.message ?? String(error))
+        throw toolError(error?.code ?? 'not-an-im-session', error?.message ?? String(error))
       }
 
       const target = await channel.describeTarget(sessionId)
       const key = target === null ? null : botChatUidOf(target)
-      if (key === null) throw new ToolError('not-an-im-session', '拿不到这个聊天的投递目标，无法建立配置')
+      if (key === null) throw toolError('not-an-im-session', '拿不到这个聊天的投递目标，无法建立配置')
 
       const existing = im.targetSettings.get(key)
       if (existing !== undefined) {
@@ -881,19 +1003,19 @@ function createToolRuntime(ctx) {
       }
 
       if (args.text !== undefined) {
-        if (kind !== 'notify') throw new ToolError('payload-mismatch', `任务 ${job.id} 不是提醒任务，不能用 text`)
+        if (kind !== 'notify') throw toolError('payload-mismatch', `任务 ${job.id} 不是提醒任务，不能用 text`)
         validateNotifyText(im, args.text)
         next.payload.text = args.text
       }
       if (args.prompt !== undefined) {
-        if (kind !== 'agent') throw new ToolError('payload-mismatch', `任务 ${job.id} 不是模型任务，不能用 prompt`)
-        if (args.prompt.trim() === '') throw new ToolError('empty-prompt', 'prompt 不能为空')
+        if (kind !== 'agent') throw toolError('payload-mismatch', `任务 ${job.id} 不是模型任务，不能用 prompt`)
+        if (args.prompt.trim() === '') throw toolError('empty-prompt', 'prompt 不能为空')
         next.payload.prompt = args.prompt
       }
 
       if (args.notify !== undefined) {
         if (kind === 'notify') {
-          if (args.notify !== 'always') throw new ToolError('bad-notify', '提醒任务总是发送，notify 只能是 always')
+          if (args.notify !== 'always') throw toolError('bad-notify', '提醒任务总是发送，notify 只能是 always')
         } else if (kind === 'command') {
           next.deliver = validateNotify(args.notify, { allowed: ['always', 'on-failure', 'never'], fallback: job.deliver ?? 'on-failure', label: 'imcron_update' })
         } else {
@@ -993,7 +1115,7 @@ function createToolRuntime(ctx) {
       const im = runtime()
       const job = await ownJob(im, exec, args.id)
       if (job.endedAt !== undefined) {
-        throw new ToolError('job-ended', `任务 ${job.id} 已经结束（一次性任务），请重新创建`)
+        throw toolError('job-ended', `任务 ${job.id} 已经结束（一次性任务），请重新创建`)
       }
       const next = { ...job, enabled: true }
       // Both stalled states are explicit re-arms: `needs-rebind` once the target
@@ -1018,7 +1140,7 @@ function createToolRuntime(ctx) {
           })
         } catch (error) {
           if (error?.code === 'group-disabled') throw groupDisabledError(resumeGroup.source)
-          throw new ToolError(error?.code ?? 'resolve-target-failed', error?.message ?? String(error))
+          throw toolError(error?.code ?? 'resolve-target-failed', error?.message ?? String(error))
         }
         next.target = {
           ...job.target,
@@ -1069,9 +1191,9 @@ function createToolRuntime(ctx) {
       const outcome = await im.scheduler.runNow(job.id, 'manual')
       if (outcome.ok !== true) {
         if (outcome.reason === 'group-disabled') {
-          throw new ToolError('group-disabled', '这个群刚关闭了定时任务（allowGroup），本次没有执行')
+          throw toolError('group-disabled', '这个群刚关闭了定时任务（allowGroup），本次没有执行')
         }
-        throw new ToolError(outcome.reason === 'running' ? 'job-running' : 'trigger-failed', `任务 ${job.id} 未执行：${outcome.reason}`)
+        throw toolError(outcome.reason === 'running' ? 'job-running' : 'trigger-failed', `任务 ${job.id} 未执行：${outcome.reason}`)
       }
       const record = outcome.record ?? {}
       return {
@@ -1105,7 +1227,7 @@ export function apply(ctx) {
   let registered = 0
   for (const definition of Object.values(tools)) {
     try {
-      ctx.tools.register(definition)
+      ctx.tools.register(withModelFacingErrors(definition))
       registered += 1
     } catch (error) {
       logger?.warn?.(`[im-cron] 注册工具 ${definition.name} 失败：${String(error)}`)
