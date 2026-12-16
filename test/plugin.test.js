@@ -988,6 +988,35 @@ test('apply: a group task stops at fire time when its switch is off', async () =
   assert.notEqual(runtime.scheduler.getJob('imc-old').endedAt, undefined)
 })
 
+test('channel: a replaced dsh-im service is used without a restart', async () => {
+  // A GUI update reloads dsh-im in place: the service is provided again and the
+  // previous instance is disposed. A cached adapter would keep the dead one.
+  const services = {}
+  const seen = []
+  const fake = (name, describe) => ({
+    contractVersion: 1,
+    send: async () => { seen.push(name) },
+    describeConversation: describe,
+    describeConversationSync: () => null,
+    createTarget: async () => {},
+    listTargets: async () => [],
+  })
+  services.dshIm = fake('old', async () => null)
+  const ctx = { get: (name) => services[name] }
+  const channel = createLazyChannel(ctx, { channel: 'dshIm' }, null)
+
+  await channel.send({ target: { botId: 'b', targetId: 't' } }, 'x')
+  assert.equal(await channel.describeTarget('session-1'), null)
+
+  services.dshIm = fake('new', async () => ({ channel: 'qq', botId: 'b', chatType: 'dm', senderId: 'U1' }))
+  assert.equal(channel.available, true)
+  await channel.send({ target: { botId: 'b', targetId: 't' } }, 'x')
+  const resolved = await channel.describeTarget('session-1')
+  assert.equal(resolved.botId, 'b')
+  assert.match(resolved.targetId, /^cron-/u)
+  assert.deepEqual(seen, ['old', 'new'])
+})
+
 test('channel: onAvailable fires when dsh-im appears, and immediately when ready', async () => {
   const services = {}
   const ctx = { get: (name) => services[name] }

@@ -105,6 +105,8 @@ function declarationId(decl) {
 export function createLazyChannel(ctx, config, logger) {
   const backend = backendFor(config.channel)
   let built = null
+  /** Service instance `built` wraps; a replaced provide must rebuild the adapter. */
+  let builtService = null
   let lastReason = backend === null ? `unknown-backend:${String(config.channel)}` : 'service-missing'
   /** Callbacks waiting for the first successful probe (dsh-im loads asynchronously). */
   let readyCallbacks = []
@@ -119,19 +121,33 @@ export function createLazyChannel(ctx, config, logger) {
       }
     }
   }
-  const probe = () => {
+  /**
+   * The adapter around the *current* service instance.
+   *
+   * dsh-im can be reloaded in place (a plugin update through the GUI) without
+   * restarting DSH: the `dshIm` service is provided again and the previous
+   * instance is disposed, so an adapter built around the old object keeps a
+   * dead state store and channel registry. Probe on every use and rebuild
+   * whenever the service identity changes; the probe itself is a cheap
+   * `ctx.get` + contract check.
+   */
+  const current = () => {
     if (backend === null) return null
     const result = backend.probe(ctx, config)
     if (!result.available) {
       lastReason = result.reason
+      // A disposed service must not keep answering through the stale adapter.
+      built = null
       return null
     }
     lastReason = null
-    built = backend.create(result.service, { logger })
-    markReady()
+    if (built === null || builtService !== result.service) {
+      built = backend.create(result.service, { logger })
+      builtService = result.service
+      markReady()
+    }
     return built
   }
-  const current = () => built ?? probe()
   return {
     get available() { return current() !== null },
     /** Run once when the backend answers; immediately when it already has. */
