@@ -161,13 +161,14 @@ window.__ModuleLoader__.load({
       "error.badAction": "无效的操作",
       "chat.dm": "私聊",
       "chat.group": "群聊",
-      "targets.inheritedHint": "留空 = 继承全局：{value}",
-      "targets.followAllDefaults": "跟随全局 / 部署默认",
+      "targets.inheritedHint": "留空 = 跟随通用设置：{value}",
+      "targets.followGeneral": "跟随通用设置（留空）",
+      "targets.followGeneralModel": "跟随通用设置 / 模型默认",
       "targets.saved": "已保存，下一次任务运行生效",
       "targets.labelHint": "列表里显示的名字，留空则回退到自动生成的规则。",
       "targets.cwdHint": "影响这个聊天的 agent 任务：下一次运行会重建任务会话（上下文丢失，session 变新）；提醒和脚本任务不受影响。",
-      "targets.presetHint": "留空 = 跟随全局。改动同样会让下一次运行重建任务会话。",
-      "targets.followGlobalModel": "跟随全局 / 模型默认",
+      "targets.presetHint": "留空 = 跟随通用设置。改动同样会让下一次运行重建任务会话。",
+
       "targets.allowGroup": "允许在这个聊天里使用定时任务（allowGroup）",
       "targets.allowGroupHint": "只对群聊有意义；这是初始化时快照下来的值，全局开关之后不再影响它。关掉后这个群的定时任务立即停止执行（槽位消费掉），重新打开从下一个排期点继续。",
       "targets.allowGroupScript": "允许在这个群里创建脚本任务",
@@ -186,7 +187,7 @@ window.__ModuleLoader__.load({
       "targets.restore": "恢复继承全局",
       "targets.restoreHint": "删除这个聊天的独立设置，之后跟随全局默认；脚本目录和已有任务都会保留。如果它还有任务，列表里会继续留一行（显示为“继承全局”）。",
       "targets.title": "会话设置",
-      "targets.intro": "每个聊天一份设置，覆盖全局的 agent 任务会话默认值。保存后下一次任务运行生效；改工作目录或 preset 会重建该聊天的任务会话。首次配置需要在聊天里让助手调用 imcron_init。",
+      "targets.intro": "每个聊天一份设置，覆盖「通用设置」里的 agent 任务会话默认值；留空即跟随通用设置。保存后下一次任务运行生效；改工作目录或 preset 会重建该聊天的任务会话。首次配置需要在聊天里让助手调用 imcron_init。",
       "targets.empty": "还没有任何聊天用过定时任务。",
       "targets.rowTitle": "{channel} · {label}",
       "targets.badge.own": "独立配置",
@@ -334,13 +335,14 @@ window.__ModuleLoader__.load({
       "error.badAction": "Unknown action",
       "chat.dm": "Direct chat",
       "chat.group": "Group chat",
-      "targets.inheritedHint": "Empty = inherit global: {value}",
-      "targets.followAllDefaults": "Follow global / deployment default",
+      "targets.inheritedHint": "Empty = follow the general settings: {value}",
+      "targets.followGeneral": "Follow general settings (leave empty)",
+      "targets.followGeneralModel": "Follow general settings / model default",
       "targets.saved": "Saved; applies on the next task run",
       "targets.labelHint": "Shown in the list; empty falls back to the generated rule.",
       "targets.cwdHint": "Affects this chat's agent tasks: the next run rebuilds the task session (context is lost, a new session starts); reminders and script tasks are unaffected.",
-      "targets.presetHint": "Empty = follow global. Changing it also rebuilds the task session on the next run.",
-      "targets.followGlobalModel": "Follow global / model default",
+      "targets.presetHint": "Empty = follow the general settings. Changing it also rebuilds the task session on the next run.",
+
       "targets.allowGroup": "Allow scheduled tasks in this chat (allowGroup)",
       "targets.allowGroupHint": "Only meaningful for group chats; this value was snapshotted on init, so the global switch no longer affects it. Turning it off stops this group's scheduled tasks immediately (slots are consumed); turning it back on resumes at the next occurrence.",
       "targets.allowGroupScript": "Allow script tasks in this group",
@@ -359,7 +361,7 @@ window.__ModuleLoader__.load({
       "targets.restore": "Restore inheritance",
       "targets.restoreHint": "Deletes this chat's own settings so it follows the global defaults again; the script directory and existing tasks stay. If it still has tasks, the list keeps a read-only row.",
       "targets.title": "Chat settings",
-      "targets.intro": "One set of settings per chat, overriding the global agent task-session defaults. Takes effect on the next run; changing the working directory or preset rebuilds that chat's task session. First-time setup needs imcron_init from the chat.",
+      "targets.intro": "One set of settings per chat, overriding the agent task-session defaults from General settings; empty follows the general settings. Takes effect on the next run; changing the working directory or preset rebuilds that chat's task session. First-time setup needs imcron_init from the chat.",
       "targets.empty": "No chat has used scheduled tasks yet.",
       "targets.rowTitle": "{channel} · {label}",
       "targets.badge.own": "Own settings",
@@ -657,11 +659,11 @@ window.__ModuleLoader__.load({
     }
 
     /** Menu rows for the model picker; each option carries the draft patch it applies. */
-    function modelOptions(catalog, draft) {
+    function modelOptions(catalog, draft, emptyLabel = undefined) {
       const followDefault = {
         kind: 'option',
         key: 'model:default',
-        label: t('catalog.followDeployment'),
+        label: emptyLabel ?? t('catalog.followDeployment'),
         description: t('catalog.followDeploymentWhy'),
         // A half-filled pair is not "following the default": the label says so
         // and the form warns, so the menu must not claim a check mark either.
@@ -695,13 +697,13 @@ window.__ModuleLoader__.load({
     }
 
     /** Menu rows for the effort picker; only the selected model's levels appear. */
-    function effortOptions(entry, effort) {
+    function effortOptions(entry, effort, emptyLabel = undefined) {
       const current = cleanId(effort)
       const defaultName = effortName(entry, entry?.reasoning?.defaultEffort)
       const options = [{
         kind: 'option',
         key: 'effort:default',
-        label: t('catalog.followModel'),
+        label: emptyLabel ?? t('catalog.followModel'),
         description: defaultName === '' ? t('catalog.followModelWhy') : t('catalog.modelDefaultNow', { name: defaultName }),
         selected: current === '',
         patch: { reasoningEffort: '' },
@@ -887,7 +889,7 @@ window.__ModuleLoader__.load({
     }
 
     /** Menu rows for the permission picker; the deployment catalog wins over the fallback. */
-    function permissionOptions(catalog, current) {
+    function permissionOptions(catalog, current, emptyLabel = undefined) {
       const source = Array.isArray(catalog?.options) && catalog.options.length > 0
         ? catalog.options : fallbackPermissionOptions()
       const currentId = cleanId(current)
@@ -895,7 +897,7 @@ window.__ModuleLoader__.load({
       const options = [{
         kind: 'option',
         key: 'permission:default',
-        label: t('catalog.followDeployment'),
+        label: emptyLabel ?? t('catalog.followDeployment'),
         description: defaultOption === undefined ? t('catalog.permissionDeploymentDefault') : t('catalog.permissionDeploymentNamed', { name: defaultOption.name }),
         selected: currentId === '',
         patch: { permissionPreset: '' },
@@ -914,9 +916,9 @@ window.__ModuleLoader__.load({
     }
 
     /** The trigger label for the stored preset, falling back to the raw name. */
-    function permissionLabel(catalog, current) {
+    function permissionLabel(catalog, current, emptyLabel = undefined) {
       const currentId = cleanId(current)
-      if (currentId === '') return t('catalog.followDeployment')
+      if (currentId === '') return emptyLabel ?? t('catalog.followDeployment')
       const known = (Array.isArray(catalog?.options) ? catalog.options : [])
         .find((option) => option.value === currentId)
       return known?.name ?? currentId
@@ -1757,7 +1759,7 @@ window.__ModuleLoader__.load({
         ? entry?.name ?? `${draft.provider}/${draft.model}`
         : providerSet ? t('catalog.providerNoModel', { provider: draft.provider })
           : modelSet ? t('catalog.noProviderModel', { model: draft.model })
-            : t('targets.followAllDefaults')
+            : t('targets.followGeneral')
 
       const run = async (body, message) => {
         setBusy(true)
@@ -1809,9 +1811,9 @@ window.__ModuleLoader__.load({
         h('div', { key: 'permission', style: styles.field },
           h('span', { style: styles.label }, t('field.permission')),
           h(Picker, {
-            value: permissionLabel(permissionState.value, draft.permissionPreset),
+            value: permissionLabel(permissionState.value, draft.permissionPreset, t('targets.followGeneral')),
             disabled: busy,
-            options: permissionOptions(permissionState.value, draft.permissionPreset),
+            options: permissionOptions(permissionState.value, draft.permissionPreset, t('targets.followGeneral')),
             onSelect: (patch) => setDraft({ ...draft, ...patch }),
           }),
           h('small', { style: styles.hint }, inheritedHint(effective, 'permissionPreset'))),
@@ -1822,7 +1824,7 @@ window.__ModuleLoader__.load({
             h(Picker, {
               value: modelLabel,
               disabled: busy,
-              options: modelOptions(catalogState.value, draft),
+              options: modelOptions(catalogState.value, draft, t('targets.followGeneral')),
               onSelect: (patch) => setDraft({ ...draft, ...patch }),
             }),
             h('small', { style: styles.hint }, inheritedHint(effective, 'provider')))
@@ -1832,10 +1834,10 @@ window.__ModuleLoader__.load({
             h('span', { style: styles.label }, t('field.effortShort')),
             h(Picker, {
               value: cleanId(draft.reasoningEffort) === ''
-                ? t('targets.followGlobalModel')
+                ? t('targets.followGeneralModel')
                 : effortName(entry, draft.reasoningEffort),
               disabled: busy || entry?.reasoning === undefined,
-              options: effortOptions(entry, draft.reasoningEffort),
+              options: effortOptions(entry, draft.reasoningEffort, t('targets.followGeneralModel')),
               onSelect: (patch) => setDraft({ ...draft, ...patch }),
             }))
           : textField('reasoningEffort'),
