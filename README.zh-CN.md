@@ -162,7 +162,7 @@ dsh --profile web --dump-config | grep im-cron
 
 ### 原生 `schedule_*` 在 IM 会话里被禁用
 
-由全局开关 `hideNativeSchedule` 控制（默认开，插件页 → dsh-im-cron → 配置任务会话 里可关）。三层，只有最后一层是强制的：
+由全局开关 `hideNativeSchedule` 控制（默认开，插件页 → dsh-im-cron → 通用设置 里可关）。三层，只有最后一层是强制的：
 
 | 层 | 机制 |
 |---|---|
@@ -268,7 +268,7 @@ dsh --profile web --dump-config | grep im-cron
 
 `activeHours`：窗口外的槽**直接跳过**、不延后；`end` 可写 `24:00`，`start > end` 表示跨夜（`22:00`–`06:00`），`start === end` 等于**关闭所有槽**，时区非法时只 warn、不限制。
 
-主配置弹窗里只会出现 `allowGroup`（DSH 只渲染 volatile 字段）。`agent.*` 在单独的「配置任务会话」弹窗 / `im-cron-agent` 行里改；其余配置走 YAML + 重启。
+主配置弹窗里只会出现 `allowGroup`（DSH 只渲染 volatile 字段）。`agent.*` 在单独的「通用设置」弹窗 / `im-cron-agent` 行里改；其余配置走 YAML + 重启。
 
 ---
 
@@ -396,7 +396,7 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
     permissionPreset: workspace-write-strict
 ```
 
-也可以在 **Web → 插件 → dsh-im-cron → 配置任务会话** 里改（界面文案跟随 GUI 语言，内置中英两套：英文界面下是 Task session settings / Scheduled tasks / Chat settings）。模型提供方 / 模型 / 推理等级从宿主的模型目录（`session/modelCatalog`）里选：一个按 provider 分组的模型列表，以及只列出所选模型支持档位的推理等级列表，两者都保留「跟随部署默认 / 跟随模型默认」。模型目录读不到时该表单回退成纯文本框，仍可手填保存。保存后**下一次 agent 任务执行**生效（字段是 Loader volatile，`agent-turn.js` 每轮重新读取）。模型 / 推理等级对**正在用的任务会话原地生效**；`cwd`、`agentPreset` 变更、把模型改回「跟随部署默认」，以及**清空权限档**都会重建会话。任务的模型设置不会改动部署默认模型。同一个弹窗里还有群聊开关和「在聊天里隐藏 DSH 原生自动化任务」开关。通知 / 脚本载荷不受影响。
+也可以在 **Web → 插件 → dsh-im-cron → 通用设置** 里改（界面文案跟随 GUI 语言，内置中英两套：英文界面下是 General settings / View tasks / Chat settings）。模型提供方 / 模型 / 推理等级从宿主的模型目录（`session/modelCatalog`）里选：一个按 provider 分组的模型列表，以及只列出所选模型支持档位的推理等级列表，两者都保留「跟随部署默认 / 跟随模型默认」。模型目录读不到时该表单回退成纯文本框，仍可手填保存。保存后**下一次 agent 任务执行**生效（字段是 Loader volatile，`agent-turn.js` 每轮重新读取）。模型 / 推理等级对**正在用的任务会话原地生效**；`cwd`、`agentPreset` 变更、把模型改回「跟随部署默认」，以及**清空权限档**都会重建会话。任务的模型设置不会改动部署默认模型。同一个弹窗里还有群聊开关和「在聊天里隐藏 DSH 原生自动化任务」开关。通知 / 脚本载荷不受影响。
 
 ---
 
@@ -425,7 +425,7 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
 
 ## 任务管理页面
 
-「配置任务会话」旁边还有一个 **查看定时任务** 按钮，打开后列出**所有投递目标**的任务：
+「通用设置」旁边还有一个 **查看任务** 按钮，打开后列出**所有投递目标**的任务：
 
 - 一级按 target 分组（渠道 + 会话标签），二级按状态分组（运行中 / 暂停中 / 已结束 / 异常）；
 - 同一状态内按创建时间倒序；

@@ -3,7 +3,7 @@
  *
  * Hand-written client module. The bundle page renders the whole README above
  * its configuration section, so an inline form there would sit far down the
- * page. Instead a "配置任务会话" button joins the page head actions
+ * page. Instead a "通用设置" button joins the page head actions
  * (`plugins.detail.actions`) and opens the six fields in a dialog. The row page
  * (`plugins.row.config`) keeps the same form inline.
  *
@@ -93,7 +93,7 @@ window.__ModuleLoader__.load({
       "settings.notReady": "设置服务尚未就绪；刷新页面后再试。",
       "common.loading": "读取配置…",
       "settings.rowNotExposed": "当前版本没有把 im-cron-agent 的配置暴露给页面。",
-      "settings.button": "配置任务会话",
+      "settings.button": "通用设置",
       "settings.dialogTitle": "定时任务设置",
       "settings.pageTitle": "dsh-im-cron 设置",
       "common.close": "关闭",
@@ -198,7 +198,7 @@ window.__ModuleLoader__.load({
       "targets.scriptDirOwn": "脚本目录：{dir}",
       "targets.scriptDirShared": "脚本目录：共享",
       "targets.dialogTitle": "会话设置：{label}",
-      "jobs.button": "查看定时任务",
+      "jobs.button": "查看任务",
       "common.inParens": "（{text}）",
       "common.unknownChannel": "未知渠道",
       "common.unknownTarget": "未知目标",
@@ -266,7 +266,7 @@ window.__ModuleLoader__.load({
       "settings.notReady": "The settings service is not ready yet; reload the page.",
       "common.loading": "Reading configuration…",
       "settings.rowNotExposed": "This version does not expose the im-cron-agent configuration to the page.",
-      "settings.button": "Task session settings",
+      "settings.button": "General settings",
       "settings.dialogTitle": "Scheduled task settings",
       "settings.pageTitle": "dsh-im-cron settings",
       "common.close": "Close",
@@ -371,7 +371,7 @@ window.__ModuleLoader__.load({
       "targets.scriptDirOwn": "Script directory: {dir}",
       "targets.scriptDirShared": "Script directory: shared",
       "targets.dialogTitle": "Chat settings: {label}",
-      "jobs.button": "Scheduled tasks",
+      "jobs.button": "View tasks",
       "common.inParens": " ({text})",
       "common.unknownChannel": "unknown channel",
       "common.unknownTarget": "unknown target",
@@ -478,6 +478,12 @@ window.__ModuleLoader__.load({
         border: '1px solid var(--dsh-border, #c9ced6)', background: 'transparent', color: 'inherit',
       },
       row: { display: 'flex', alignItems: 'center', gap: '12px' },
+      /** Page-head action: the host's row does not wrap, so keep it narrow. */
+      actionButton: {
+        padding: '4px 10px', borderRadius: '6px', cursor: 'pointer', fontSize: '12px',
+        border: '1px solid var(--dsh-border, #c9ced6)', background: 'transparent', color: 'inherit',
+        whiteSpace: 'nowrap', flex: 'none',
+      },
       wrapRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px' },
       wrapHint: { flex: '1 1 220px', minWidth: 0, fontSize: '12px', opacity: 0.7 },
       button: { padding: '6px 14px', borderRadius: '6px', border: '1px solid var(--dsh-border, #c9ced6)', cursor: 'pointer', fontSize: '13px' },
@@ -1304,7 +1310,7 @@ window.__ModuleLoader__.load({
       }
 
       return h(React.Fragment, null,
-        h('button', { type: 'button', style: styles.button, onClick: () => setOpen(true) }, t('settings.button')),
+        h('button', { type: 'button', style: styles.actionButton, onClick: () => setOpen(true) }, t('settings.button')),
         open
           ? h('div', { style: styles.overlay, onClick: () => setOpen(false) },
             h('div', {
@@ -2012,7 +2018,7 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = React.useState(false)
       if (subject?.pkg?.name !== PACKAGE_NAME) return null
       return h(React.Fragment, null,
-        h('button', { type: 'button', style: styles.button, onClick: () => setOpen(true) }, t('targets.title')),
+        h('button', { type: 'button', style: styles.actionButton, onClick: () => setOpen(true) }, t('targets.title')),
         open ? h(TargetsDialog, { onClose: () => setOpen(false) }) : null)
     }
 
@@ -2021,7 +2027,7 @@ window.__ModuleLoader__.load({
       const [open, setOpen] = React.useState(false)
       if (subject?.pkg?.name !== PACKAGE_NAME) return null
       return h(React.Fragment, null,
-        h('button', { type: 'button', style: styles.button, onClick: () => setOpen(true) }, t('jobs.button')),
+        h('button', { type: 'button', style: styles.actionButton, onClick: () => setOpen(true) }, t('jobs.button')),
         open ? h(JobsDialog, { onClose: () => setOpen(false) }) : null)
     }
 
