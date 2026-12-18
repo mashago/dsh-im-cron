@@ -54,6 +54,7 @@ export const ConfigSchema = z.object({
   maxNotifyChars: z.number().int().min(1).max(20_000).optional(),
   allowChannels: z.array(z.string().min(1)).optional(),
   allowGroup: z.boolean().optional(),
+  hideNativeSchedule: z.boolean().optional(),
   scriptDir: z.string().min(1).nullable().optional(),
   agent: AgentSchema.optional(),
   jobs: z.array(JobDeclarationSchema).optional(),
@@ -72,6 +73,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   maxNotifyChars: 2_000,
   allowChannels: [...SUPPORTED_CHANNELS],
   allowGroup: false,
+  hideNativeSchedule: true,
   scriptDir: null,
   jobs: [],
   agent: {

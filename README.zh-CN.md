@@ -162,7 +162,7 @@ dsh --profile web --dump-config | grep im-cron
 
 ### 原生 `schedule_*` 在 IM 会话里被禁用
 
-三层，只有最后一层是强制的：
+由全局开关 `hideNativeSchedule` 控制（默认开，插件页 → dsh-im-cron → 配置任务会话 里可关）。三层，只有最后一层是强制的：
 
 | 层 | 机制 |
 |---|---|
@@ -170,7 +170,7 @@ dsh --profile web --dump-config | grep im-cron
 | 可见 | `agent/created` → `tools.restrict({deny:['schedule_create','schedule_edit','schedule_list','schedule_view']})` |
 | **执行** | `tools/execute` 守卫返回 `isError`，工具体不执行 |
 
-原生定时任务的回答默认不推送，而模型会优先点它。**Web / 桌面会话完全不受影响。**
+原生定时任务的回答默认不推送，而模型会优先点它。**Web / 桌面会话完全不受影响。** 关掉这个开关时两层一起撤掉（工具可见、调用放行）；已存在的聊天会话仍带着旧的限制，等 DSH 重启才恢复。
 
 ---
 
@@ -253,6 +253,7 @@ dsh --profile web --dump-config | grep im-cron
 | `maxJobs` / `maxJobsPerTarget` | `500` / `50` | 任务容量上限 |
 | `allowChannels` | 全部已支持渠道 | 允许创建任务的渠道（`qq`、`feishu`、`weixin`、`dingtalk`、`wecom`） |
 | `allowGroup` | `false` | 是否允许群聊建任务；插件页可即时切换。关掉后该群**已存在的任务也会在到点时停止执行**：槽位被消费，重新打开后从下一个排期点继续，不补发关闭期间的。群里的脚本任务另需该聊天自己的 `allowGroupScript` 开关（默认关），见[每个聊天的独立设置](#每个聊天的独立设置) |
+| `hideNativeSchedule` | `true` | 聊天会话里隐藏并拒绝 DSH 原生 `schedule_*`（见[原生 schedule_*](#原生-schedule_-在-im-会话里被禁用)）；插件页可即时切换。取消勾选后新建会话立即放开，**已活跃的聊天会话要等 DSH 重启**才恢复 |
 | `jobs` | `[]` | 声明式任务，启动时按 id upsert（保留既有水位）。`command` 载荷的 `script` 和 `imcron_run` 一样在 `scriptDir` 内解析；脚本不存在、没有执行权限或在目录外时，该条会被跳过并 warn |
 | `agent.enabled` | `true` | 探测不到 `sessionController` 时只禁用 `agent` 载荷 |
 | `agent.timeoutSeconds` | `900` | agent 回合的**软截止** |
@@ -395,7 +396,7 @@ DSH 停机或主机休眠期间错过的槽**直接跳过**；只有落在 fresh
     permissionPreset: workspace-write-strict
 ```
 
-也可以在 **Web → 插件 → dsh-im-cron → 配置任务会话** 里改（界面文案跟随 GUI 语言，内置中英两套：英文界面下是 Task session settings / Scheduled tasks / Chat settings）。模型提供方 / 模型 / 推理等级从宿主的模型目录（`session/modelCatalog`）里选：一个按 provider 分组的模型列表，以及只列出所选模型支持档位的推理等级列表，两者都保留「跟随部署默认 / 跟随模型默认」。模型目录读不到时该表单回退成纯文本框，仍可手填保存。保存后**下一次 agent 任务执行**生效（字段是 Loader volatile，`agent-turn.js` 每轮重新读取）。模型 / 推理等级对**正在用的任务会话原地生效**；`cwd`、`agentPreset` 变更、把模型改回「跟随部署默认」，以及**清空权限档**都会重建会话。任务的模型设置不会改动部署默认模型。同一个弹窗里还有群聊开关。通知 / 脚本载荷不受影响。
+也可以在 **Web → 插件 → dsh-im-cron → 配置任务会话** 里改（界面文案跟随 GUI 语言，内置中英两套：英文界面下是 Task session settings / Scheduled tasks / Chat settings）。模型提供方 / 模型 / 推理等级从宿主的模型目录（`session/modelCatalog`）里选：一个按 provider 分组的模型列表，以及只列出所选模型支持档位的推理等级列表，两者都保留「跟随部署默认 / 跟随模型默认」。模型目录读不到时该表单回退成纯文本框，仍可手填保存。保存后**下一次 agent 任务执行**生效（字段是 Loader volatile，`agent-turn.js` 每轮重新读取）。模型 / 推理等级对**正在用的任务会话原地生效**；`cwd`、`agentPreset` 变更、把模型改回「跟随部署默认」，以及**清空权限档**都会重建会话。任务的模型设置不会改动部署默认模型。同一个弹窗里还有群聊开关和「在聊天里隐藏 DSH 原生自动化任务」开关。通知 / 脚本载荷不受影响。
 
 ---
 

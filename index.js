@@ -51,6 +51,8 @@ export const Config = z.object({
     .description('允许创建任务的渠道'),
   allowGroup: z.boolean().default(DEFAULT_CONFIG.allowGroup).volatile()
     .description('群聊里是否允许使用定时任务；默认关闭'),
+  hideNativeSchedule: z.boolean().default(DEFAULT_CONFIG.hideNativeSchedule).volatile()
+    .description('聊天会话里隐藏并拒绝 DSH 原生 schedule_* 工具；默认开启'),
   activeHours: z.union([
     z.object({
       start: z.string(),
@@ -210,7 +212,7 @@ export function createLazyChannel(ctx, config, logger) {
  * alternative, and the call never runs.
  * @returns {() => void} disposer
  */
-export function installImScheduleGuard(ctx, channel, logger) {
+export function installImScheduleGuard(ctx, channel, logger, hidden = () => true) {
   if (channel === null || channel === undefined || typeof channel.describeConversationSync !== 'function') {
     return () => {}
   }
@@ -220,6 +222,9 @@ export function installImScheduleGuard(ctx, channel, logger) {
     + '请改用 imcron_remind（固定提醒）、imcron_run（跑脚本）或 imcron_ask（模型汇总）。'
   const listener = async (exec, next) => {
     if (!denied.has(exec?.name)) return next()
+    // The operator may keep the native tools; then the guard stays out of the way
+    // instead of blocking calls the tool list still advertises.
+    if (hidden() !== true) return next()
     const sessionId = exec?.agent?.session?.id
     if (typeof sessionId !== 'string' || sessionId === '') return next()
     // Sync lookup is the fast path; the async reverse lookup is authoritative
@@ -260,13 +265,16 @@ export function installImScheduleGuard(ctx, channel, logger) {
  * restricted set. Web/desktop sessions keep the native tools.
  * @returns {() => void} disposer (no-op when the policy cannot be installed)
  */
-export function installImSchedulePolicy(ctx, channel, logger) {
+export function installImSchedulePolicy(ctx, channel, logger, hidden = () => true) {
   if (channel === null || channel === undefined || typeof channel.describeConversationSync !== 'function') {
     return () => {}
   }
   if (typeof ctx?.on !== 'function') return () => {}
   const deny = { deny: [...NATIVE_SCHEDULE_TOOLS] }
   const listener = async (payload) => {
+    // A switched-off option must leave both layers alone; hiding only the guard
+    // would show tools that still refuse to run.
+    if (hidden() !== true) return
     const agent = payload?.agent
     const sessionId = agent?.session?.id
     if (typeof sessionId !== 'string' || sessionId === '') return
@@ -542,6 +550,26 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
     return value === undefined ? config.allowGroup : value === true
   }
 
+  /**
+   * Whether the native `schedule_*` tools stay hidden from chat sessions.
+   *
+   * Default on: those tools answer into the session and only reach the chat when
+   * `deliverModelAnswers` is enabled, so a chat user who reaches for them gets a
+   * task that never speaks. The switch exists for the operator who knows that and
+   * wants them anyway. Read live so a saved toggle applies without a restart.
+   */
+  const nativeScheduleHidden = () => {
+    const value = liveConfig.hideNativeSchedule
+    if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
+      try {
+        return value.get() !== false
+      } catch {
+        return config.hideNativeSchedule !== false
+      }
+    }
+    return value === undefined ? config.hideNativeSchedule !== false : value !== false
+  }
+
   const store = new Store(config.stateDir, { logger, now: clock })
   // Per-target overrides live next to the job state but in their own file: the
   // scheduler rewrites `state.json` on every claim, and a half-written settings
@@ -568,8 +596,8 @@ export function startPlugin(ctx, rawConfig = {}, deps = {}) {
   const agentTurn = createAgentTurn({ ctx, config, logger, now: clock, pollMs: (config.pollSeconds ?? 30) * 1000, targetSettings })
   if (!agentTurn.available) logger.warn?.(`[im-cron] agent=unavailable（${agentTurn.reason}）`)
 
-  const disposeSchedulePolicy = installImSchedulePolicy(ctx, im, logger)
-  const disposeScheduleGuard = installImScheduleGuard(ctx, im, logger)
+  const disposeSchedulePolicy = installImSchedulePolicy(ctx, im, logger, nativeScheduleHidden)
+  const disposeScheduleGuard = installImScheduleGuard(ctx, im, logger, nativeScheduleHidden)
   const scriptGrants = installScriptDirGrants(ctx, im, targetSettings, logger)
 
   const runner = createJobRunner({

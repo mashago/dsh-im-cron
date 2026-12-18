@@ -590,6 +590,32 @@ test('apply: native schedule tools are denied for IM-bound agents only', async (
   runtime.stop()
 })
 
+test('apply: hideNativeSchedule=false leaves the native tools to IM sessions', async () => {
+  const dir = await tempDir()
+  const restricted = []
+  const dshIm = fakeDshIm()
+  dshIm.service.describeConversationSync = () => ({ channel: 'qq', botId: 'bot-1', chatType: 'dm', chatId: null, senderId: 'OPENID-1' })
+  const ctx = fakeCtx({ service: dshIm.service })
+  const runtime = startPlugin(ctx, { stateDir: dir, hideNativeSchedule: false }, { now: () => new Date() })
+  await runtime.ready
+
+  ctx.emit('agent/created', {
+    agent: { session: { id: 'session-im' }, ctx: { tools: { restrict: (filter) => restricted.push(filter) } } },
+  })
+  // Neither layer acts: no restrict at creation, and the guard passes the call on.
+  assert.equal(restricted.length, 0)
+
+  const next = async () => ({ content: [{ type: 'text', text: 'ran' }] })
+  const allowed = await ctx.dispatch(
+    'tools/execute',
+    { name: 'schedule_create', agent: { session: { id: 'session-im' } } },
+    next,
+  )
+  assert.equal(allowed.isError, undefined)
+  assert.equal(allowed.content[0].text, 'ran')
+  runtime.stop()
+})
+
 test('apply: an agent without a scoped tools service does not break creation', async () => {
   const dir = await tempDir()
   const dshIm = fakeDshIm()
@@ -729,6 +755,7 @@ test('plugin config: allowGroup defaults to off and stays live through the Loade
   const accepted = Config['~standard'].validate({ stateDir: '/tmp/state', timezone: 'Asia/Shanghai' })
   assert.equal(accepted.issues, undefined)
   assert.equal(accepted.value.allowGroup.get(), false)
+  assert.equal(accepted.value.hideNativeSchedule.get(), true)
   assert.equal(accepted.value.pollSeconds, 30)
   assert.equal(accepted.value.agent.maxConcurrent, 2)
   assert.notEqual(Config['~standard'].validate({ pollSeconds: 'not-a-number' }).issues, undefined)
@@ -740,6 +767,8 @@ test('plugin config: allowGroup defaults to off and stays live through the Loade
   // the value read at startup.
   assert.equal(parseConfig({}).config.allowGroup, false)
   assert.equal(parseConfig({ allowGroup: { get: () => true } }).config.allowGroup, true)
+  assert.equal(parseConfig({}).config.hideNativeSchedule, true)
+  assert.equal(parseConfig({ hideNativeSchedule: { get: () => false } }).config.hideNativeSchedule, false)
 })
 
 test('script grants: a turn start gives the live chat session its own directory', async () => {

@@ -162,7 +162,7 @@ Behavior notes:
 
 ### Native `schedule_*` is disabled in IM sessions
 
-Three layers, only the last one is mandatory:
+Controlled by the global `hideNativeSchedule` switch (on by default; turn it off in Plugins → dsh-im-cron → Task session settings). Three layers, only the last one is mandatory:
 
 | Layer | Mechanism |
 |---|---|
@@ -170,7 +170,7 @@ Three layers, only the last one is mandatory:
 | Visibility | `agent/created` → `tools.restrict({deny:['schedule_create','schedule_edit','schedule_list','schedule_view']})` |
 | **Execution** | the `tools/execute` guard returns `isError`; the tool body never runs |
 
-Native answers are not pushed by default, and the model reaches for those tools first. **Web / desktop sessions are untouched.**
+Native answers are not pushed by default, and the model reaches for those tools first. **Web / desktop sessions are untouched.** Unchecking the switch removes both layers (tools visible, calls allowed); live chat sessions keep the old restriction until DSH restarts.
 
 ---
 
@@ -253,6 +253,7 @@ Rules:
 | `maxJobs` / `maxJobsPerTarget` | `500` / `50` | task count caps |
 | `allowChannels` | all supported channels | channels allowed to create tasks (`qq`, `feishu`, `weixin`, `dingtalk`, `wecom`) |
 | `allowGroup` | `false` | allow group-chat tasks; toggled live from the Plugins page. Turning it off also **stops that group's existing tasks at fire time**: the slot is consumed, so re-enabling resumes at the next occurrence instead of replaying what was missed. Script tasks in a group additionally need that chat's own `allowGroupScript` switch (off by default), see [Per-chat settings](#per-chat-settings) |
+| `hideNativeSchedule` | `true` | hide and refuse DSH's native `schedule_*` in chat sessions (see [Native schedule_*](#native-schedule_-is-disabled-in-im-sessions)); toggled live from the Plugins page. Unchecking frees new sessions immediately; **live chat sessions recover the tools after a DSH restart** |
 | `jobs` | `[]` | declarative tasks, upserted by id at startup (existing water marks are kept). A `command` payload's `script` is resolved inside `scriptDir` exactly like `imcron_run`; an entry whose script is missing, not executable, or outside the directory is skipped with a warning |
 | `agent.enabled` | `true` | only the `agent` payload is disabled when `sessionController` is missing |
 | `agent.timeoutSeconds` | `900` | **soft deadline** of an agent turn |
@@ -395,7 +396,7 @@ Equivalent YAML:
     permissionPreset: workspace-write-strict
 ```
 
-Or use **Web → Plugins → dsh-im-cron → Task session settings**. The dialog copy follows the GUI language (Settings → General → Language). Provider, model and reasoning effort are picked from the Host's model catalog (`session/modelCatalog`): one list grouped by provider, and an effort list that only offers the levels the chosen model supports. Both keep a "follow deployment / model default" option, and if the catalog cannot be read the form falls back to plain text fields. It takes effect on the next agent run (the fields are Loader-volatile and `agent-turn.js` re-reads them). Model, reasoning-effort and permission changes apply to the live task session; only `cwd`, `agentPreset`, or clearing a model pin rebuild that session. A task's model pin never changes the deployment default model. The same dialog has the group-chat switch. Notify / script payloads are unaffected.
+Or use **Web → Plugins → dsh-im-cron → Task session settings**. The dialog copy follows the GUI language (Settings → General → Language). Provider, model and reasoning effort are picked from the Host's model catalog (`session/modelCatalog`): one list grouped by provider, and an effort list that only offers the levels the chosen model supports. Both keep a "follow deployment / model default" option, and if the catalog cannot be read the form falls back to plain text fields. It takes effect on the next agent run (the fields are Loader-volatile and `agent-turn.js` re-reads them). Model, reasoning-effort and permission changes apply to the live task session; only `cwd`, `agentPreset`, or clearing a model pin rebuild that session. A task's model pin never changes the deployment default model. The same dialog also has the group-chat switch and "hide DSH's native schedule tools" switch. Notify / script payloads are unaffected.
 
 ---
 

@@ -83,6 +83,8 @@ window.__ModuleLoader__.load({
       "catalog.permissionError": "权限目录读取失败：{error}（显示的是内置回退列表）",
       "settings.groupSwitch": "允许在群聊里使用定时任务",
       "settings.groupSwitchHint": "随「保存」一起提交；关闭后没有独立配置的群聊无法创建任务，有独立配置的聊天看它自己的开关。脚本任务另需该聊天的「允许在这个群里创建脚本任务」。拨动后需点保存。",
+      "settings.hideNativeSchedule": "在聊天里隐藏 DSH 原生自动化任务（schedule_*）",
+      "settings.hideNativeScheduleHint": "勾选后，聊天会话里的模型看不到、也调不到 schedule_create / schedule_edit / schedule_list / schedule_view，改用 imcron_*；Web 与 Desktop 会话不受影响。取消勾选后新会话立即放开，已活跃的聊天会话要等 DSH 重启才恢复这几个工具。原生 Schedule 的回复默认不会推送到聊天。",
       "common.saving": "保存中…",
       "common.save": "保存",
       "settings.saved": "已保存，下次任务执行时生效",
@@ -254,6 +256,8 @@ window.__ModuleLoader__.load({
       "catalog.permissionError": "Could not read the permission catalog: {error} (showing the built-in fallback list)",
       "settings.groupSwitch": "Allow scheduled tasks in group chats",
       "settings.groupSwitchHint": "Submitted with \"Save\"; while off, group chats without their own settings cannot create tasks, and a chat with its own settings follows its own switch. Script tasks additionally need that chat's \"allow script tasks\" switch. Toggle, then save.",
+      "settings.hideNativeSchedule": "Hide DSH's native schedule tools in chat sessions (schedule_*)",
+      "settings.hideNativeScheduleHint": "When checked, a chat session's model cannot see or call schedule_create / schedule_edit / schedule_list / schedule_view and uses imcron_* instead; Web and Desktop sessions are unaffected. Unchecking applies to new sessions immediately; live chat sessions get those tools back after a DSH restart. Native Schedule answers are not delivered to the chat by default.",
       "common.saving": "Saving…",
       "common.save": "Save",
       "settings.saved": "Saved; applies on the next task run",
@@ -1062,9 +1066,13 @@ window.__ModuleLoader__.load({
     function AgentSettingsForm({ state, mutate, showHeading = true, group }) {
       const accepted = valuesOf(state)
       const acceptedKey = JSON.stringify(accepted)
-      const groupKey = JSON.stringify(group?.state?.value?.allowGroup ?? null)
+      const groupKey = JSON.stringify([
+        group?.state?.value?.allowGroup ?? null,
+        group?.state?.value?.hideNativeSchedule ?? null,
+      ])
       const [draft, setDraft] = React.useState(accepted)
       const [groupAllowed, setGroupAllowed] = React.useState(() => group?.state?.value?.allowGroup === true)
+      const [hideNativeSchedule, setHideNativeSchedule] = React.useState(() => group?.state?.value?.hideNativeSchedule !== false)
       const [status, setStatus] = React.useState('idle')
       const catalogState = useModelCatalog()
       const permissionState = usePermissionCatalog()
@@ -1074,7 +1082,9 @@ window.__ModuleLoader__.load({
       }, [acceptedKey])
 
       React.useEffect(() => {
-        if (group !== undefined) setGroupAllowed(group.state?.value?.allowGroup === true)
+        if (group === undefined) return
+        setGroupAllowed(group.state?.value?.allowGroup === true)
+        setHideNativeSchedule(group.state?.value?.hideNativeSchedule !== false)
       }, [groupKey])
 
       const disabled = state.writable === false || status === 'saving'
@@ -1180,9 +1190,14 @@ window.__ModuleLoader__.load({
             ops.push(value === '' ? { op: 'unset', path: [field] } : { op: 'set', path: [field], value })
           }
           const acceptedWrite = await mutate(ops, state.revision)
+          // One revision for both switches: two sequential writes would race
+          // each other whenever the second one starts from the stale revision.
           const groupWrite = group === undefined
             ? true
-            : await group.mutate([{ op: 'set', path: ['allowGroup'], value: groupAllowed }], group.state.revision)
+            : await group.mutate([
+              { op: 'set', path: ['allowGroup'], value: groupAllowed },
+              { op: 'set', path: ['hideNativeSchedule'], value: hideNativeSchedule },
+            ], group.state.revision)
           setStatus(acceptedWrite && groupWrite ? 'saved' : 'failed')
         } catch {
           setStatus('failed')
@@ -1224,7 +1239,16 @@ window.__ModuleLoader__.load({
               onChange: (event) => setGroupAllowed(event.target.checked),
             }),
             t('settings.groupSwitch')),
-          h('small', { style: styles.hint }, t('settings.groupSwitchHint'))),
+          h('small', { style: styles.hint }, t('settings.groupSwitchHint')),
+          h('label', { style: { ...styles.checkboxLabel, marginTop: '10px' } },
+            h('input', {
+              type: 'checkbox',
+              checked: hideNativeSchedule,
+              disabled: groupDisabled,
+              onChange: (event) => setHideNativeSchedule(event.target.checked),
+            }),
+            t('settings.hideNativeSchedule')),
+          h('small', { style: styles.hint }, t('settings.hideNativeScheduleHint'))),
         h('div', { style: styles.wrapRow },
           h('button', { type: 'submit', disabled, style: { ...styles.button, flex: 'none', whiteSpace: 'nowrap' } }, status === 'saving' ? t('common.saving') : t('common.save')),
           status === 'saved' ? h('span', { style: styles.hint }, t('settings.saved')) : null,
