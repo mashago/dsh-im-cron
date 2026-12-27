@@ -52,9 +52,9 @@ const catalogFixture = {
 test('client: the module registers one loader factory and declares its services', () => {
   assert.equal(registrations.length, 1)
   assert.equal(registration.id, 'dsh-im-cron')
-  // remote.session is a service face: reading it without declaring it trips
-  // Cordis's "cannot get property ... without inject" guard.
-  assert.deepEqual(exports.inject, ['slots', 'remote', 'remote.session'])
+  // Remote child services changed names between host lines; look them up at
+  // use time instead of requiring one spelling in the static inject list.
+  assert.deepEqual(exports.inject, ['slots', 'remote'])
   assert.equal(typeof exports.apply, 'function')
 })
 
@@ -152,40 +152,33 @@ test('client: a model without reasoning yields only the follow-default effort ro
   assert.equal(internals.effortOptions(undefined, '').length, 1)
 })
 /**
- * A client Context stand-in that enforces the same contract Cordis does:
- * reading `ctx.remote` or `ctx.remote.session` without declaring it in the
- * plugin's `inject` list throws instead of returning the service.
+ * A client Context stand-in: `ctx.get` resolves the service-name spellings the
+ * host exposes, while `ctx.remote` keeps Cordis's property-access inject guard.
  */
-function fakeCtx(inject, { response, onEvent, models, legacy } = {}) {
+function fakeCtx(inject, { response, onEvent, models, legacy, colon = false, dot = true } = {}) {
   const face = {
     modelCatalog: legacy ?? (async () => response ?? { ok: true, value: catalogFixture }),
   }
-  const ctx = { inject }
-  if (models !== undefined) {
-    // DSH 0.3 exposes the catalog on the `models` controller; `ctx.get` reads
-    // it without adding a face the older host would wait on.
-    ctx.get = (name) => (name === 'remote.models' ? models : undefined)
+  const services = new Map()
+  if (dot) {
+    services.set('remote.session', face)
+    if (models !== undefined) services.set('remote.models', models)
   }
+  if (colon) {
+    services.set('remote:session', face)
+    if (models !== undefined) services.set('remote:models', models)
+  }
+  const ctx = { inject, get: (name) => services.get(name) }
   Object.defineProperty(ctx, 'remote', {
     enumerable: true,
     get() {
       if (!inject.includes('remote')) throw new Error('cannot get property "remote" without inject')
-      const remote = {
+      return {
         $on(event) {
           onEvent?.(event)
           return () => {}
         },
       }
-      Object.defineProperty(remote, 'session', {
-        enumerable: true,
-        get() {
-          if (!inject.includes('remote.session')) {
-            throw new Error('cannot get property "remote.session" without inject')
-          }
-          return face
-        },
-      })
-      return remote
     },
   })
   ctx.slots = { inject: (_name, factory) => factory(), register: () => undefined }
@@ -195,11 +188,28 @@ function fakeCtx(inject, { response, onEvent, models, legacy } = {}) {
   return ctx
 }
 
-test('client: the catalog is read through the declared remote services', async () => {
-  await assert.rejects(() => internals.fetchCatalog(fakeCtx(['slots'])), /property "remote" without inject/u)
-  await assert.rejects(() => internals.fetchCatalog(fakeCtx(['slots', 'remote'])), /remote\.session" without inject/u)
-  const catalog = await internals.fetchCatalog(fakeCtx(exports.inject))
-  assert.equal(catalog.groups.length, 2)
+test('client: remote service lookup prefers colon names and falls back to dotted names', () => {
+  const calls = []
+  const colon = { source: 'colon' }
+  const dotted = { source: 'dotted' }
+  const both = {
+    get(name) {
+      calls.push(name)
+      return name === 'remote:session' ? colon : name === 'remote.session' ? dotted : undefined
+    },
+  }
+  assert.equal(internals.remoteService(both, 'session'), colon)
+  assert.deepEqual(calls, ['remote:session'])
+
+  calls.length = 0
+  const legacy = {
+    get(name) {
+      calls.push(name)
+      return name === 'remote.session' ? dotted : undefined
+    },
+  }
+  assert.equal(internals.remoteService(legacy, 'session'), dotted)
+  assert.deepEqual(calls, ['remote:session', 'remote.session'])
 })
 
 test('client: DSH 0.3 reads the catalog from the models controller', async () => {
@@ -234,6 +244,23 @@ test('client: older hosts keep reading the session face when no models controlle
   const catalog = await internals.fetchCatalog(ctx)
   assert.equal(catalog.groups.length, 2)
   assert.equal(legacyCalls, 1)
+})
+
+test('client: DSH 0.4 reads the model catalog from the colon-only models service', async () => {
+  let calls = 0
+  const ctx = fakeCtx(exports.inject, {
+    colon: true,
+    dot: false,
+    models: {
+      catalog: async () => {
+        calls += 1
+        return { ok: true, value: catalogFixture }
+      },
+    },
+  })
+  const catalog = await internals.fetchCatalog(ctx)
+  assert.equal(catalog.groups.length, 2)
+  assert.equal(calls, 1)
 })
 
 test('client: apply follows the Host events that can change the catalog', () => {
@@ -312,6 +339,29 @@ test('client: the permission catalog is normalized for the picker', () => {
   const noDefault = internals.normalizePermissionCatalog({ ...permissionFixture, defaultPreset: 'gone' })
   assert.equal(noDefault.defaultPreset, '')
   assert.deepEqual(internals.normalizePermissionCatalog(null), { options: [], defaultPreset: '' })
+})
+
+test('client: the permission catalog prefers colon names and falls back to dotted names', async () => {
+  const api = { catalog: async () => ({ ok: true, value: permissionFixture }) }
+  const calls = []
+  const modern = {
+    get(name) {
+      calls.push(name)
+      return name === 'remote:permissionPresets' ? api : undefined
+    },
+  }
+  assert.equal((await internals.fetchPermissionCatalog(modern)).options.length, 3)
+  assert.deepEqual(calls, ['remote:permissionPresets'])
+
+  calls.length = 0
+  const legacy = {
+    get(name) {
+      calls.push(name)
+      return name === 'remote.permissionPresets' ? api : undefined
+    },
+  }
+  assert.equal((await internals.fetchPermissionCatalog(legacy)).options.length, 3)
+  assert.deepEqual(calls, ['remote:permissionPresets', 'remote.permissionPresets'])
 })
 
 test('client: permission options follow the deployment catalog and fall back when it is missing', () => {

@@ -749,17 +749,22 @@ window.__ModuleLoader__.load({
       notifyCatalog()
     }
 
+    /**
+     * Resolve a remote service by its 0.4 colon name, then the older dotted
+     * name. Child services stay out of `inject`: two spellings there would wait
+     * for both services instead of falling back.
+     */
+    function remoteService(ctx, name) {
+      if (typeof ctx?.get !== 'function') return undefined
+      return ctx.get(`remote:${name}`) ?? ctx.get(`remote.${name}`)
+    }
+
     async function fetchCatalog(ctx) {
       // DSH 0.3 moved the catalog from the session face to the `models`
-      // controller (`models/catalog`). Read the newer face through `ctx.get`
-      // so it stays out of the inject list: injecting a face this host does
-      // not provide would park the whole plugin waiting for it.
-      //
-      // `remote` and `remote.session` are declared in this plugin's inject
-      // list: Cordis rejects reading a service face off another service
-      // without it.
-      const models = typeof ctx?.get === 'function' ? ctx.get('remote.models') : undefined
-      const session = ctx?.remote?.session
+      // controller (`models/catalog`). DSH 0.4 moved associated services to
+      // colon-separated names; older hosts only recognize the dotted names.
+      const models = remoteService(ctx, 'models')
+      const session = remoteService(ctx, 'session')
       let response
       if (typeof models?.catalog === 'function') response = await models.catalog()
       else if (typeof session?.modelCatalog === 'function') response = await session.modelCatalog()
@@ -935,7 +940,7 @@ window.__ModuleLoader__.load({
     const permissionCatalog = { value: null, error: null, promise: null }
 
     async function fetchPermissionCatalog(ctx) {
-      const api = ctx?.get?.('remote.permissionPresets')
+      const api = remoteService(ctx, 'permissionPresets')
       if (typeof api?.catalog !== 'function') {
         throw new Error(t('catalog.noPermissionCatalog'))
       }
@@ -2034,7 +2039,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'remote', 'remote.session'],
+      inject: ['slots', 'remote'],
       apply(ctx) {
         clientCtx = ctx
         // Follow the GUI language: register our copy with the host locale service.
@@ -2083,7 +2088,9 @@ window.__ModuleLoader__.load({
         FIELDS,
         STRINGS,
         t,
+        remoteService,
         fetchCatalog,
+        fetchPermissionCatalog,
         normalizeCatalog,
         modelEntry,
         effortEntry,
