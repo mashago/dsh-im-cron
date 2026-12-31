@@ -140,12 +140,12 @@ Ten tools, all registered on the global row `im-cron-tools`. Visibility then dep
 
 | Tool | Purpose | Key arguments |
 |---|---|---|
-| `imcron_remind` | send a fixed text on schedule | `text`, `at`/`cron`/`every`, `timezone?`, `maxRuns?` |
-| `imcron_run` | spawn a script on schedule | `script`, `timeoutSeconds?`, schedule, `notify?`, `maxRuns?` |
-| `imcron_ask` | run one turn on schedule | `prompt`, schedule, `notify?` (`always`/`never`), `timeoutSeconds?`, `maxRuns?` |
+| `imcron_remind` | send a fixed text on schedule | `name?`, `text`, `at`/`cron`/`every`, `timezone?`, `maxRuns?` |
+| `imcron_run` | spawn a script on schedule | `name?`, `script`, `timeoutSeconds?`, schedule, `notify?`, `maxRuns?` |
+| `imcron_ask` | run one turn on schedule | `name?`, `prompt`, schedule, `notify?` (`always`/`never`), `timeoutSeconds?`, `maxRuns?` |
 | `imcron_init` | give this chat its own snapshot of the settings above (edited in the Plugins page, never from the chat) | — |
 | `imcron_list` | this chat's tasks, next run, last result | — |
-| `imcron_update` | change schedule / text / prompt / `notify` / `maxRuns` | `id` + the fields above |
+| `imcron_update` | change schedule / `name` / text / prompt / `notify` / `maxRuns` | `id` + the fields above |
 | `imcron_remove` | delete a task (**not** the delivery target) | `id` |
 | `imcron_pause` / `imcron_resume` | pause / resume | `id` |
 | `imcron_trigger` | run once now, without changing the schedule or the water mark | `id` |
@@ -153,7 +153,7 @@ Ten tools, all registered on the global row `im-cron-tools`. Visibility then dep
 Behavior notes:
 
 - Creation returns `{ id, nextRunAt, nextRunLocal, next3 }`; `nextRunAt`/`next3` are UTC instants, `nextRunLocal` is the same first run on the schedule's wall clock (what the confirmation shows), and `next3` lets the user confirm the time on the spot.
-- `imcron_update` changes schedule / text / prompt / `notify` / `maxRuns` only; **payload type and target cannot be changed** — delete and recreate. A prompt edit only applies to `agent` tasks.
+- `imcron_update` changes schedule / `name` / text / prompt / `notify` / `maxRuns` only; **payload type and target cannot be changed** — delete and recreate. A prompt edit only applies to `agent` tasks.
 - Changing the schedule **re-anchors** it (old slots never fire) and clears a `needs-rebind` delivery state or an `invalid` payload state, so the job runs again. A text-only update leaves both alone; fix the target (or the payload) and use `imcron_resume`.
 - `imcron_resume` also clears `needs-rebind` and `invalid`. Clearing `invalid` does not repair the payload: the next run fails again and records the reason, which is the only visible signal for a chat-created job whose payload cannot be edited.
 - `imcron_list` does not return `sessionId` (only CLI `--verbose` and `runs.jsonl` do), and renders **enabled / paused / finished**, plus a hint when a job needs a rebind or its payload is invalid.

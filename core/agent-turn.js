@@ -19,6 +19,7 @@ import { expandHomePath } from '../config.js'
 import { getAgentSettings } from '../agent-settings.js'
 import { botChatUidOf, mergeSettings } from '../target-settings.js'
 import { diag } from '../diag.js'
+import { readSessionEvent } from './session-events.js'
 
 const MAX_TRACKED_TURNS = 8
 
@@ -42,15 +43,6 @@ function sessionIdOf(value) {
   return value?.sessionId ?? value?.agent?.session?.id ?? value?.session?.id ?? value?.id ?? null
 }
 
-function assistantText(message) {
-  const blocks = Array.isArray(message?.content) ? message.content : []
-  return blocks
-    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text)
-    .join('')
-    .trim()
-}
-
 /** Marker that lets a task session's title identify it as a scheduled task. */
 const TASK_TITLE_PREFIX = '⏰ '
 
@@ -62,28 +54,21 @@ const TASK_TITLE_PREFIX = '⏰ '
  * is decoration: any failure leaves the run untouched.
  * @param {object} session - the task session to label
  * @param {string} jobName - job name to show
+ * @param {object | undefined} titleService - DSH's optional session-title service
  */
-function labelTaskSession(session, jobName) {
+function labelTaskSession(session, jobName, titleService) {
   const name = typeof jobName === 'string' ? jobName.trim() : ''
   if (name === '') return
-  if (typeof session?.append !== 'function' || typeof session?.snapshotEvents !== 'function') return
+  if (typeof titleService?.get !== 'function' || typeof titleService?.rename !== 'function') return
   const title = `${TASK_TITLE_PREFIX}${name.slice(0, 60)}`
   try {
-    const events = session.snapshotEvents()
-    const latest = Array.isArray(events) ? events.findLast?.((event) => event?.type === 'session/title') : undefined
-    const current = latest?.data?.title
+    const current = titleService.get(session)?.title
     if (typeof current === 'string' && current !== '' && !current.startsWith(TASK_TITLE_PREFIX)) return
     if (current === title) return
-    session.append('session/title', latest?.data === undefined
-      ? { title, source: { kind: 'user' }, messageSeqs: [] }
-      : { ...latest.data, title })
+    titleService.rename(session, title)
   } catch {
     // A missing label must not fail the run it decorates.
   }
-}
-
-function reasonKind(reason) {
-  return typeof reason === 'string' ? reason : reason?.kind ?? 'unknown'
 }
 
 function errorCode(error) {
@@ -539,52 +524,41 @@ export function createAgentTurn({
     }
 
     const watcher = (event) => {
-      const type = event?.type
-      const data = event?.data
-      if (type === 'turn/start') {
-        openTurn = typeof data?.turn === 'number' ? data.turn : null
+      const update = readSessionEvent(event)
+      if (update === null) return
+      if (update.kind === 'turn-start') {
+        openTurn = update.turn
         if (ourTurn === null && candidateTurn === null) candidateTurn = openTurn
         return
       }
-      if (type === 'user/message') {
-        if (data?.id === messageId) {
-          ourTurn = typeof openTurn === 'number' ? openTurn : candidateTurn
-        }
+      if (update.kind === 'user-message') {
+        if (update.id === messageId) ourTurn = openTurn ?? candidateTurn
         return
       }
-      if (type === 'tool/call') {
+      if (update.kind === 'tool-call') {
         // Tool activity invalidates any text collected so far: a preamble like
         // "let me check" is not the answer to the task.
-        const turn = data?.turn
-        if (typeof turn === 'number') texts.delete(turn)
+        texts.delete(update.turn)
         return
       }
-      if (type === 'assistant/message') {
-        const turn = data?.turn
-        if (typeof turn === 'number') {
-          const message = data?.message
-          const blocks = Array.isArray(message?.content) ? message.content : []
-          const askedTool = blocks.some((block) => block?.type === 'tool-call')
-          if (data?.interrupted === true || askedTool) texts.delete(turn)
-          else {
-            const text = assistantText(message)
-            // An empty step contributes nothing; a later step still supplies the answer.
-            if (text === '') texts.delete(turn)
-            else texts.set(turn, text)
-          }
-          while (texts.size > MAX_TRACKED_TURNS) texts.delete(texts.keys().next().value)
+      if (update.kind === 'assistant-message') {
+        if (update.interrupted || update.askedTool) texts.delete(update.turn)
+        else {
+          // An empty step contributes nothing; a later step still supplies the answer.
+          if (update.text === '') texts.delete(update.turn)
+          else texts.set(update.turn, update.text)
         }
+        while (texts.size > MAX_TRACKED_TURNS) texts.delete(texts.keys().next().value)
         return
       }
-      if (type === 'turn/end') {
-        const turn = data?.turn
-        const owns = ourTurn !== null ? turn === ourTurn : (candidateTurn !== null && turn === candidateTurn)
+      if (update.kind === 'turn-end') {
+        const owns = ourTurn !== null ? update.turn === ourTurn : (candidateTurn !== null && update.turn === candidateTurn)
         if (!owns) return
         settle({
           kind: 'ended',
-          turn,
-          reason: reasonKind(data?.reason),
-          text: texts.get(turn) ?? '',
+          turn: update.turn,
+          reason: update.reason,
+          text: texts.get(update.turn) ?? '',
         })
       }
     }
@@ -732,7 +706,7 @@ export function createAgentTurn({
       const agent = ensured.agent
       const sessionId = ensured.sessionId
       // Label before the turn so a crash still leaves a findable session.
-      labelTaskSession(agent?.session, job?.name)
+      labelTaskSession(agent?.session, job?.name, safeGet(ctx, 'sessionTitle'))
       const frozenConfig = desired
       const nextTask = {
         ...task,

@@ -7,12 +7,13 @@ import { setAgentSettings } from '../agent-settings.js'
  * Minimal stand-in for DSH's session/agent services: sessions are just ids,
  * events are dispatched synchronously from a per-followup plan.
  */
-function createHarness({ plan, timeoutSeconds = 5, maxConcurrent = 2, permissionPreset = null, agentModel = true, modelReject = null, permissionNames = null } = {}) {
+function createHarness({ plan, timeoutSeconds = 5, maxConcurrent = 2, permissionPreset = null, agentModel = true, modelReject = null, permissionNames = null, sessionTitle = true, titleRenameError = false } = {}) {
   setAgentSettings({})
   const listeners = new Set()
   const sessions = new Map()
   const created = []
   const cancels = []
+  const titleRenames = []
   let nextSession = 1
 
   const emit = (sessionId, event) => {
@@ -26,8 +27,6 @@ function createHarness({ plan, timeoutSeconds = 5, maxConcurrent = 2, permission
       titles,
       session: {
         id: sessionId,
-        snapshotEvents: () => titles.map((title) => ({ type: 'session/title', data: { title } })),
-        append: (type, data) => { if (type === 'session/title') titles.push(data.title) },
       },
       status: 'idle',
       turns: 0,
@@ -107,6 +106,20 @@ function createHarness({ plan, timeoutSeconds = 5, maxConcurrent = 2, permission
       return { error }
     },
   }
+  const titleService = sessionTitle ? {
+    get(session) {
+      const title = sessions.get(session?.id)?.titles.at(-1)
+      return title === undefined ? undefined : { title }
+    },
+    rename(session, title) {
+      if (titleRenameError) throw new Error('title rename failed')
+      const agent = sessions.get(session?.id)
+      if (agent === undefined) throw new Error('session is not live')
+      agent.titles.push(title)
+      titleRenames.push({ sessionId: session.id, title })
+      return { title }
+    },
+  } : undefined
 
   const presetCalls = []
   const modelSelections = []
@@ -133,6 +146,7 @@ function createHarness({ plan, timeoutSeconds = 5, maxConcurrent = 2, permission
           },
         }
       }
+      if (name === 'sessionTitle') return titleService
       return undefined
     },
   }
@@ -142,6 +156,7 @@ function createHarness({ plan, timeoutSeconds = 5, maxConcurrent = 2, permission
     controller,
     selections,
     sessions,
+    titleRenames,
     presetCalls,
     modelSelections,
     modelValidations,
@@ -721,6 +736,7 @@ test('agent: the task session is named after the job', async () => {
   assert.equal(result.ok, true)
   const titles = harness.sessions.get(result.sessionId).titles
   assert.deepEqual(titles, ['⏰ 汇总新浪财经'])
+  assert.equal(harness.titleRenames.length, 1)
 })
 
 test('agent: a second run does not relabel the same task session', async () => {
@@ -729,6 +745,7 @@ test('agent: a second run does not relabel the same task session', async () => {
   const first = await runtime.runTurn(job({ name: '汇总新浪财经' }), { prompt: 'one' })
   await runtime.runTurn(job({ name: '汇总新浪财经', task: first.task }), { prompt: 'two' })
   assert.deepEqual(harness.sessions.get(first.sessionId).titles, ['⏰ 汇总新浪财经'])
+  assert.equal(harness.titleRenames.length, 1)
 })
 
 test('agent: a title the user already set is left alone', async () => {
@@ -737,11 +754,27 @@ test('agent: a title the user already set is left alone', async () => {
   const first = await runtime.runTurn(job({ name: '汇总' }), { prompt: 'one' })
   const agent = harness.sessions.get(first.sessionId)
   // Simulate a title the user typed by hand; relabeling it would lose their name.
-  agent.session.snapshotEvents = () => [{ type: 'session/title', data: { title: '我自己的会话名' } }]
-  agent.session.append = (type) => { throw new Error(`must not rewrite ${type}`) }
+  agent.titles[0] = '我自己的会话名'
+  const renamesBefore = harness.titleRenames.length
   const second = await runtime.runTurn(job({ name: '汇总', task: first.task }), { prompt: 'two' })
   assert.equal(second.ok, true)
   assert.equal(second.sessionId, first.sessionId)
+  assert.deepEqual(agent.titles, ['我自己的会话名'])
+  assert.equal(harness.titleRenames.length, renamesBefore)
+})
+
+test('agent: a host without the sessionTitle service still runs', async () => {
+  const harness = createHarness({ sessionTitle: false })
+  const result = await harness.runtime().runTurn(job({ name: '汇总' }), { prompt: 'one' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(harness.sessions.get(result.sessionId).titles, [])
+})
+
+test('agent: a title-service failure does not fail the run', async () => {
+  const harness = createHarness({ titleRenameError: true })
+  const result = await harness.runtime().runTurn(job({ name: '汇总' }), { prompt: 'one' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(harness.sessions.get(result.sessionId).titles, [])
 })
 
 /** Emit a scripted turn after the runner has subscribed, so it sees every event. */

@@ -140,12 +140,12 @@ dsh --profile web --dump-config | grep im-cron
 
 | 工具 | 作用 | 关键参数 |
 |---|---|---|
-| `imcron_remind` | 到点发固定文本 | `text`、`at`/`cron`/`every`、`timezone?`、`maxRuns?` |
-| `imcron_run` | 到点 spawn 脚本 | `script`、`timeoutSeconds?`、排期、`notify?`、`maxRuns?` |
-| `imcron_ask` | 到点跑一回合 | `prompt`、排期、`notify?`（`always`/`never`）、`timeoutSeconds?`、`maxRuns?` |
+| `imcron_remind` | 到点发固定文本 | `name?`、`text`、`at`/`cron`/`every`、`timezone?`、`maxRuns?` |
+| `imcron_run` | 到点 spawn 脚本 | `name?`、`script`、`timeoutSeconds?`、排期、`notify?`、`maxRuns?` |
+| `imcron_ask` | 到点跑一回合 | `name?`、`prompt`、排期、`notify?`（`always`/`never`）、`timeoutSeconds?`、`maxRuns?` |
 | `imcron_init` | 给这个聊天建立一份上面这些设置的快照（只能在插件页改，聊天里改不了） | — |
 | `imcron_list` | 本聊天的任务、下次运行、上次结果 | — |
-| `imcron_update` | 改排期 / 文案 / 提示词 / `notify` / `maxRuns` | `id` + 上述字段 |
+| `imcron_update` | 改排期 / `name` / 文案 / 提示词 / `notify` / `maxRuns` | `id` + 上述字段 |
 | `imcron_remove` | 删任务（**不删投递目标**） | `id` |
 | `imcron_pause` / `imcron_resume` | 暂停 / 恢复 | `id` |
 | `imcron_trigger` | 立即执行一次，不改排期与水位 | `id` |
@@ -153,7 +153,7 @@ dsh --profile web --dump-config | grep im-cron
 行为约定：
 
 - 创建返回 `{ id, nextRunAt, nextRunLocal, next3 }`；`nextRunAt`/`next3` 是 UTC 瞬间，`nextRunLocal` 是同一个首次运行时刻在排期时区里的墙上时间（确认文案用的就是它），`next3` 让用户当场核对时间。
-- `imcron_update` 只改排期 / 文案 / 提示词 / `notify` / `maxRuns`；**载荷类型和目标不可改**，要换就删了重建（提示词只对 agent 任务有效）。
+- `imcron_update` 只改排期 / `name` / 文案 / 提示词 / `notify` / `maxRuns`；**载荷类型和目标不可改**，要换就删了重建（提示词只对 agent 任务有效）。
 - 改排期会**重新锚定**（旧槽不再触发），并清除 `needs-rebind` 或 `invalid`，让任务重新可跑。只改文案不会清状态；修好目标（或载荷）后用 `imcron_resume`。
 - `imcron_resume` 也会清 `needs-rebind` 和 `invalid`。清 `invalid` 不等于修好载荷：下一次运行还会失败并记下原因，这是聊天里建的任务唯一能看见的信号（它的载荷没法通过工具修改）。
 - `imcron_list` 不返回 `sessionId`（只在 CLI `--verbose` 和 `runs.jsonl` 里），显示**启用 / 暂停 / 已结束**，需要重新绑定或载荷无效时给出提示。

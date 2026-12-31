@@ -162,6 +162,13 @@ const TIMEZONE_SCHEMA = {
   description: 'IANA zone for this schedule, e.g. "Asia/Shanghai". Defaults to the host zone.',
 }
 
+const NAME_SCHEMA = {
+  type: 'string',
+  minLength: 1,
+  maxLength: 80,
+  description: 'Optional display name for this task. Omit to derive one from the payload.',
+}
+
 function textResult(text) {
   return [{ type: 'text', text }]
 }
@@ -465,6 +472,14 @@ function createToolRuntime(ctx) {
     return cleanName(String(payload.prompt ?? '').slice(0, 24)) || '定时任务'
   }
 
+  function validateName(value) {
+    if (value === undefined || value === null) return undefined
+    if (typeof value !== 'string') throw toolError('bad-name', 'name 必须是 1-80 个字符的字符串')
+    const cleaned = cleanName(value)
+    if (cleaned === '' || cleaned.length > 80) throw toolError('bad-name', 'name 必须是 1-80 个字符的字符串')
+    return cleaned
+  }
+
   function jobCount(im) {
     return im.scheduler.listJobs().length
   }
@@ -496,13 +511,13 @@ function createToolRuntime(ctx) {
     return job
   }
 
-  async function createJob({ im, exec, schedule, payload, deliver, maxRuns }) {
+  async function createJob({ im, exec, schedule, payload, deliver, maxRuns, name: requestedName }) {
     const channel = channelOrThrow(im)
     const sessionId = sessionIdOf(exec)
     if (jobCount(im) >= im.config.maxJobs) {
       throw toolError('too-many-jobs', `任务总数已达上限 ${im.config.maxJobs}`)
     }
-    const name = defaultName(payload)
+    const name = requestedName ?? defaultName(payload)
     // The per-target group switch has to be known *before* resolveTarget runs:
     // that call is what refuses a group when the switch is off.
     const allowGroup = await allowGroupFor(im, sessionId)
@@ -612,6 +627,7 @@ function createToolRuntime(ctx) {
     parameters: {
       type: 'object',
       properties: {
+        name: NAME_SCHEMA,
         text: { type: 'string', description: 'The exact message to send.' },
         at: AT_SCHEMA,
         cron: CRON_SCHEMA,
@@ -637,6 +653,7 @@ function createToolRuntime(ctx) {
         payload: { kind: 'notify', text: args.text },
         deliver: 'always',
         maxRuns: validateMaxRuns(args.maxRuns),
+        name: validateName(args.name),
       })
     },
   }
@@ -655,6 +672,7 @@ function createToolRuntime(ctx) {
     parameters: {
       type: 'object',
       properties: {
+        name: NAME_SCHEMA,
         script: (() => {
           const dir = scriptDirNow()
           const shared = dir === null ? 'the shared plugin workspace directory' : dir
@@ -734,6 +752,7 @@ function createToolRuntime(ctx) {
         },
         deliver: validateNotify(args.notify, { allowed: ['always', 'on-failure', 'never'], fallback: 'always', label: 'imcron_run' }),
         maxRuns: validateMaxRuns(args.maxRuns),
+        name: validateName(args.name),
       })
     },
   }
@@ -753,6 +772,7 @@ function createToolRuntime(ctx) {
     parameters: {
       type: 'object',
       properties: {
+        name: NAME_SCHEMA,
         prompt: { type: 'string', description: 'The instruction for the task session.' },
         at: AT_SCHEMA,
         cron: CRON_SCHEMA,
@@ -795,6 +815,7 @@ function createToolRuntime(ctx) {
         },
         deliver: validateNotify(args.notify, { allowed: ['always', 'never'], fallback: 'always', label: 'imcron_ask' }),
         maxRuns: validateMaxRuns(args.maxRuns),
+        name: validateName(args.name),
       })
     },
   }
@@ -953,7 +974,7 @@ function createToolRuntime(ctx) {
 
   tools.imcron_update = {
     name: 'imcron_update',
-    description: 'Change the schedule, the text/prompt, the notify policy or the run budget of an existing job of this chat. '
+    description: 'Change the schedule, name, text/prompt, the notify policy or the run budget of an existing job of this chat. '
       + 'Every argument is optional: an omitted one keeps its current value, so send only what changes. '
       + 'The payload type can NOT be changed (delete and recreate to switch between reminder, command and model task), '
       + 'and the target chat can not be changed. '
@@ -964,6 +985,7 @@ function createToolRuntime(ctx) {
       type: 'object',
       properties: {
         id: { type: 'string' },
+        name: NAME_SCHEMA,
         at: AT_SCHEMA,
         cron: CRON_SCHEMA,
         every: EVERY_SCHEMA,
@@ -1011,6 +1033,12 @@ function createToolRuntime(ctx) {
         if (kind !== 'agent') throw toolError('payload-mismatch', `任务 ${job.id} 不是模型任务，不能用 prompt`)
         if (args.prompt.trim() === '') throw toolError('empty-prompt', 'prompt 不能为空')
         next.payload.prompt = args.prompt
+      }
+
+      const requestedName = validateName(args.name)
+      if (requestedName !== undefined && requestedName !== next.name) {
+        next.name = requestedName
+        next.target = { ...next.target, label: requestedName }
       }
 
       if (args.notify !== undefined) {

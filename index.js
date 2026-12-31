@@ -19,6 +19,7 @@ import { backendFor } from './channel/index.js'
 import { createAgentTurn } from './core/agent-turn.js'
 import { TargetSettings, allowGroupOf, botChatUidOf } from './target-settings.js'
 import { installJobsRoutes } from './http-api.js'
+import { readSessionEvent } from './core/session-events.js'
 
 export const name = 'im-cron'
 export const inject = []
@@ -396,7 +397,9 @@ export function installScriptDirGrants(ctx, channel, targetSettings, logger) {
   // that is already live when the page enables a directory. Both handlers return
   // the promise so tests can await them (the emitter ignores the result).
   const onAgentCreated = (payload) => ensure(payload?.agent)
-  const onTurnStart = (session, event) => (event?.type === 'turn/start' ? ensure(session) : undefined)
+  const onTurnStart = (session, event) => (
+    readSessionEvent(event)?.kind === 'turn-start' ? ensure(session) : undefined
+  )
 
   const disposes = []
   for (const [name, handler] of [['agent/created', onAgentCreated], ['session/event', onTurnStart]]) {
@@ -836,4 +839,3 @@ export function apply(ctx, rawConfig = {}) {
     logger.error?.(`[im-cron] 插件加载失败（DSH 继续运行）：${String(error?.message ?? error)}`)
   }
 }
-

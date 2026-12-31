@@ -248,6 +248,44 @@ test('tools: ask stores the prompt, the timeout and the notify policy', async ()
   assert.equal(job.deliver, 'never')
 })
 
+test('tools: create tools and update accept an optional task name', async () => {
+  const { call, definitions, scheduler } = await harness()
+  for (const name of ['imcron_remind', 'imcron_run', 'imcron_ask', 'imcron_update']) {
+    const schema = definitions.get(name).parameters
+    assert.equal(schema.properties.name.type, 'string')
+    assert.equal(schema.properties.name.minLength, 1)
+    assert.equal(schema.properties.name.maxLength, 80)
+    assert.ok(!schema.required.includes('name'))
+  }
+
+  const remind = await call('imcron_remind', { text: '喝水', cron: '0 9 * * *', name: '早晨提醒' })
+  const run = await call('imcron_run', { script: 'echo.sh', cron: '0 9 * * *', name: '日报脚本' })
+  const ask = await call('imcron_ask', { prompt: '汇总新闻', cron: '0 9 * * *', name: '新闻摘要' })
+  for (const [created, name] of [[remind, '早晨提醒'], [run, '日报脚本'], [ask, '新闻摘要']]) {
+    assert.equal(created.name, name)
+    const job = scheduler.getJob(created.id)
+    assert.equal(job.name, name)
+    assert.equal(job.target.label, name)
+  }
+})
+
+test('tools: an explicit task name is cleaned and validated', async () => {
+  const { call, scheduler } = await harness()
+  const created = await call('imcron_ask', {
+    prompt: '汇总新闻',
+    cron: '0 9 * * *',
+    name: '  晨\u001b报 \t 摘要  ',
+  })
+  assert.equal(scheduler.getJob(created.id).name, '晨 报 摘要')
+
+  for (const name of ['', '   ', 'a'.repeat(81), 42]) {
+    await assert.rejects(
+      () => call('imcron_ask', { prompt: '汇总新闻', cron: '0 9 * * *', name }),
+      (error) => error.code === 'bad-name',
+    )
+  }
+})
+
 test('tools: ask is rejected when no agent runtime is available', async () => {
   const { call } = await harness({ agentAvailable: false })
   await assert.rejects(() => call('imcron_ask', { prompt: 'x', cron: '0 9 * * *' }), (error) => error.code === 'agent-unavailable')
@@ -751,6 +789,34 @@ test('tools: updating maxRuns restarts the count', async () => {
   const after = scheduler.getJob(created.id)
   assert.equal(after.maxRuns, 5)
   assert.equal(after.runsDone, 0)
+})
+
+test('tools: imcron_update renames a job and keeps the name when omitted', async () => {
+  const { call, scheduler } = await harness()
+  const created = await call('imcron_ask', {
+    prompt: '汇总新闻',
+    cron: '0 9 * * *',
+    name: '旧名字',
+  })
+
+  const renamed = await call('imcron_update', { id: created.id, name: '  新   名字  ' })
+  assert.equal(renamed.name, '新 名字')
+  let job = scheduler.getJob(created.id)
+  assert.equal(job.name, '新 名字')
+  assert.equal(job.target.label, '新 名字')
+
+  await call('imcron_update', { id: created.id, maxRuns: 3 })
+  assert.equal(scheduler.getJob(created.id).name, '新 名字')
+
+  for (const name of ['', '   ', 'a'.repeat(81), 42]) {
+    await assert.rejects(
+      () => call('imcron_update', { id: created.id, name }),
+      (error) => error.code === 'bad-name',
+    )
+  }
+  job = scheduler.getJob(created.id)
+  assert.equal(job.name, '新 名字')
+  assert.equal(job.target.label, '新 名字')
 })
 
 test('tools: every accepts a minute interval', async () => {
